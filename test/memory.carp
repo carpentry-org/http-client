@@ -29,6 +29,9 @@
 (defn too-many-interim []
   (ignore (Client.get "http://127.0.0.1:8791/interim-flood/6")))
 
+(defn reset-head []
+  (ignore (Client.get "http://127.0.0.1:8791/partial-head-reset")))
+
 (defn poll-and-close []
   (match (Client.request-stream "GET"
                                 "http://127.0.0.1:8791/get"
@@ -49,5 +52,6 @@
   (assert-equal test 0l (leaked too-many-redirects) "too many redirects")
   (assert-equal test 0l (leaked empty-location) "an empty Location")
   (assert-equal test 0l (leaked too-many-interim) "too many 1xx responses")
+  (assert-equal test 0l (leaked reset-head) "a reset inside the response head")
   (assert-equal test 0l (leaked poll-and-close) "a polled and closed stream")
   (assert-equal test 0l (leaked with-jar) "a request through a cookie jar"))

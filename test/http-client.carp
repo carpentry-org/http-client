@@ -166,6 +166,19 @@
   (let-do [jar (CookieJar.create)]
     (status-and-body (Client.head-with-jar url &jar))))
 
+; The error kind and outcome under a 1 s read timeout, cutting a read error's
+; strerror text, which differs between platforms.
+(defn timed-outcome [url]
+  (let [cfg (RequestConfig.init 0 1 10)
+        res (Client.get-with-config url &cfg)
+        shown (match-ref &res
+          (Result.Success r)
+            (fmt "%d [%s]" @(Response.code r) (Response.body r))
+          (Result.Error e)
+            (let [msg (ClientError.message e)]
+              (if (String.starts-with? &msg "read error: ") @"read error" msg)))]
+    (fmt "%s: %s" &(error-kind res) &shown)))
+
 (def probe-names
   [@"CONTENT-TYPE"
    @"Content-Encoding"
@@ -854,6 +867,21 @@
     "incomplete HTTP headers"
     &(status-and-body (Client.get "http://127.0.0.1:8791/interim-close"))
     "a close right after an interim response is an error")
+
+  (assert-equal test
+    "receive: read error"
+    &(timed-outcome "http://127.0.0.1:8791/partial-head-held")
+    "a read timeout inside a response head is a read error")
+
+  (assert-equal test
+    "receive: read error"
+    &(timed-outcome "http://127.0.0.1:8791/partial-head-reset")
+    "a reset inside a response head is a read error")
+
+  (assert-equal test
+    "ok: 200 [ok]"
+    &(timed-outcome "http://127.0.0.1:8791/head-split")
+    "a head written in two parts within the read timeout is read")
 
   (assert-equal test
     "101 []"
