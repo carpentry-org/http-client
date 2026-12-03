@@ -555,7 +555,8 @@ that cares about a truncated body must check `error` afterwards.")
   ; reads only if `pending` does not already hold a whole head
   (defn read-head [conn pending]
     (let-do [sb (StringBuf.create)
-             found (String.contains-string? pending "\r\n\r\n")]
+             found (String.contains-string? pending "\r\n\r\n")
+             read-error (the (Maybe String) (Maybe.Nothing))]
       (StringBuf.append-str &sb pending)
       (while (not found)
         (match (Connection.read conn)
@@ -567,11 +568,16 @@ that cares about a truncated body must check `error` afterwards.")
                 (let [acc (StringBuf.str &sb)]
                   (when (String.contains-string? &acc "\r\n\r\n")
                     (set! found true)))))
-          (Result.Error _) (set! found true)))
+          (Result.Error e)
+            (do (set! read-error (Maybe.Just e)) (set! found true))))
       (let [acc (StringBuf.into-string sb)]
         (let [split-pos (String.index-of-string &acc "\r\n\r\n")]
           (if (< split-pos 0)
-            (Result.Error (ClientError.Receive @"incomplete HTTP headers"))
+            (Result.Error
+              (ClientError.Receive
+                (match read-error
+                  (Maybe.Just e) (fmt "read error: %s" &e)
+                  (Maybe.Nothing) @"incomplete HTTP headers")))
             (let [header-end (+ split-pos 4)
                   header-text (String.byte-slice &acc 0 header-end)
                   body-start (String.byte-slice &acc

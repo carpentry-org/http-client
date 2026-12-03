@@ -425,6 +425,19 @@ class Handler(BaseHTTPRequestHandler):
                 b"Connection: Upgrade\r\n\r\n"
             )
 
+        # heads cut short before the blank line, and one written in two parts
+        partial = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+        if path == "/partial-head-held":
+            self.wfile.write(partial)
+            time.sleep(10)
+            return
+        if path == "/partial-head-reset":
+            return self._abort(partial)
+        if path == "/head-split":
+            return self._sends(
+                partial, b"Content-Length: 2\r\nConnection: close\r\n\r\nok"
+            )
+
         return self._send(404, "not found")
 
     def do_GET(self):
