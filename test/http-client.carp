@@ -1076,6 +1076,23 @@
     "a resolvable host that refuses is a Connect error")
 
   (assert-equal test
+    "tls"
+    &(error-kind (Client.get "HTTPS://127.0.0.1:8791/get"))
+    "an uppercase HTTPS scheme is still fetched over TLS")
+
+  (assert-equal test
+    "tls"
+    &(error-kind
+      (Client.get
+        "http://127.0.0.1:8791/redirect-to?url=HTTPS%3A%2F%2F127.0.0.1%3A8791%2Fget"))
+    "a redirect to an uppercase HTTPS scheme is still followed over TLS")
+
+  (assert-equal test
+    "200 [ok]"
+    &(status-and-body (Client.get "HTTP://127.0.0.1:8791/get"))
+    "an uppercase HTTP scheme still goes out as plain HTTP")
+
+  (assert-equal test
     "redirect"
     &(error-kind
       (Client.request-with-max-redirects "GET"

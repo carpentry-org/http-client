@@ -19,6 +19,11 @@
 (hidden drop-bytes)
 (defn drop-bytes [s n] (String.byte-slice s n (String.length s)))
 
+; schemes are case-insensitive (RFC 3986 §3.1)
+(hidden uri-scheme)
+(defn uri-scheme [uri]
+  (String.ascii-to-lower &(Maybe.from @(URI.scheme uri) @"http")))
+
 (load "src/multipart.carp")
 (load "src/cookie-jar.carp")
 
@@ -530,7 +535,7 @@ that cares about a truncated body must check `error` afterwards.")
     (match (URI.parse url)
       (Result.Error e) (Result.Error (ClientError.Uri @&e))
       (Result.Success uri)
-        (let [scheme (Maybe.from @(URI.scheme &uri) @"http")
+        (let [scheme (uri-scheme &uri)
               host (Maybe.from @(URI.host &uri) @"")
               port (Maybe.from @(URI.port &uri) (default-port &scheme))]
           (if (= (String.length &host) 0)
@@ -810,7 +815,7 @@ to follow. Used by `request`, `request-stream`, and convenience methods.")
     (match (URI.parse url)
       (Result.Error _) @""
       (Result.Success uri)
-        (let [scheme (Maybe.from @(URI.scheme &uri) @"http")
+        (let [scheme (uri-scheme &uri)
               host (String.ascii-to-lower &(Maybe.from @(URI.host &uri) @""))
               port (Maybe.from @(URI.port &uri) (default-port &scheme))]
           (fmt "%s://%s:%d" &scheme &host port))))
