@@ -99,7 +99,8 @@ another attempt could succeed. `delivered?` says whether the server already
 received the request, so a retry would repeat work it has already done. The two
 are independent: a `Receive` failure is worth retrying and has been delivered.
 
-- `Uri`: the URL could not be parsed, or names no host
+- `Uri`: the URL could not be parsed, names no host,
+  or has a scheme other than `http` and `https`
 - `Dns`: the host name could not be resolved
 - `Connect`: no resolved address accepted a connection
 - `Tls`: the TLS handshake failed, certificate verification included
@@ -480,8 +481,7 @@ that cares about a truncated body must check `error` afterwards.")
 (defmodule Client
   (hidden default-port)
   (private default-port)
-  (defn default-port [scheme]
-    (cond (= scheme "https") 443 (= scheme "http") 80 80))
+  (defn default-port [scheme] (if (= scheme "https") 443 80))
 
   ; RFC 9110 §7.2: the field value is the whole authority, minus a port that
   ; is the scheme's default. `URI.host` keeps the brackets on IPv6 literals.
@@ -538,8 +538,12 @@ that cares about a truncated body must check `error` afterwards.")
         (let [scheme (uri-scheme &uri)
               host (Maybe.from @(URI.host &uri) @"")
               port (Maybe.from @(URI.port &uri) (default-port &scheme))]
-          (if (= (String.length &host) 0)
-            (Result.Error (ClientError.Uri @"missing host in URL"))
+          (cond
+            (not (or (= &scheme "http") (= &scheme "https")))
+              (Result.Error
+                (ClientError.Uri (fmt "unsupported scheme '%s'" &scheme)))
+            (= (String.length &host) 0)
+              (Result.Error (ClientError.Uri @"missing host in URL"))
             (match (connect &scheme &host port config)
               (Result.Error e) (Result.Error e)
               (Result.Success conn)

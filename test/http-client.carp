@@ -1093,6 +1093,18 @@
     "an uppercase HTTP scheme still goes out as plain HTTP")
 
   (assert-equal test
+    "uri"
+    &(error-kind (Client.get "ftp://127.0.0.1:8791/get"))
+    "a scheme other than http and https is refused")
+
+  (assert-equal test
+    "uri"
+    &(error-kind
+      (Client.get
+        "http://127.0.0.1:8791/redirect-to?url=ftp%3A%2F%2F127.0.0.1%3A8791%2Fget"))
+    "a redirect to a scheme other than http and https is refused")
+
+  (assert-equal test
     "redirect"
     &(error-kind
       (Client.request-with-max-redirects "GET"
