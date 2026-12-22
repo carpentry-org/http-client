@@ -170,8 +170,7 @@ domain’s subdomains, unless the request host is an IP literal.")
         (let [host (canonical-host &(Maybe.from @(URI.host &uri) @""))
               path (let [p (Maybe.from @(URI.path &uri) @"")]
                 (if (byte-starts-with? &p "/") p (fmt "/%s" &p)))
-              scheme (Maybe.from @(URI.scheme &uri) @"http")
-              is-secure (= &scheme "https")]
+              is-secure (= &(uri-scheme &uri) "https")]
           (longest-path-first
             &(Array.reduce
               &(fn [acc e]

@@ -335,6 +335,22 @@
 
     (set! test
           (assert-equal &test
+            1
+            (let-do [jar (CookieJar.create)]
+              (CookieJar.store! &jar
+                                &(Cookie.init @"n"
+                                              @"v"
+                                              @"/"
+                                              (Maybe.Nothing)
+                                              (Maybe.Just @"example.com")
+                                              true
+                                              false
+                                              (SameSite.Lax)))
+              (Array.length &(CookieJar.matching &jar "HTTPS://example.com/")))
+            "secure cookie sent over an uppercase HTTPS scheme"))
+
+    (set! test
+          (assert-equal &test
             &(Maybe.Just @"name=value")
             &(let-do [jar (CookieJar.create)]
               (CookieJar.store! &jar
