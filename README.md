@@ -120,6 +120,17 @@ piece with `ResponseStream.poll-bytes`:
   (Result.Error e) (IO.errorln &(ClientError.str &e)))
 ```
 
+To send one, pass the bytes as the body. Every function that takes a `body`
+takes a `String` or an `(Array Byte)`:
+
+```clojure
+(match (Client.put "https://example.com/logo.png"
+                   {@"Content-Type" [@"image/png"]}
+                   &bytes)
+  (Result.Success r) (println* (Response.code &r))
+  (Result.Error e) (IO.errorln &(ClientError.str &e)))
+```
+
 ### Cookie jar
 
 Use a `CookieJar` to store cookies from responses and replay them on
@@ -158,6 +169,14 @@ each new URL.
   (Result.Error e) (IO.errorln &(ClientError.str &e)))
 ```
 
+The data of a `file-part` can be an `(Array Byte)` as well, for a file that is
+not text:
+
+```clojure
+(Client.post-multipart "https://example.com/upload" {}
+  &[(Multipart.file-part "logo" "logo.png" "image/png" &bytes)])
+```
+
 `post-multipart` picks the boundary with `Multipart.boundary-for`, which
 checks it against the parts and extends it until it occurs in none of them.
 RFC 2046 §5.1.1 requires that, and without it any upload whose contents
@@ -172,6 +191,9 @@ To build the body yourself, pick the boundary the same way:
     {@"Content-Type" [(Multipart.content-type-header &boundary)]}
     &(Multipart.encode &parts &boundary)))
 ```
+
+`Multipart.encode` returns a `String`, which ends at its first NUL byte. If a
+part may hold one, use `Multipart.encode-bytes`, which returns an `(Array Byte)`.
 
 A CR or LF in a part name, filename or content type is percent-encoded as
 `%0D` and `%0A`, so an untrusted field name cannot inject header lines or a
@@ -216,6 +238,7 @@ those characters are emitted unchanged.
 | `Client.request-stream-with-jar-and-config verb url headers body jar config` | Streaming with jar and config |
 
 All return `(Result Response ClientError)` (or `(Result ResponseStream ClientError)` for the streaming variants).
+A `body` is a `String` or an `(Array Byte)`.
 
 `ClientError` says what failed and at which stage: `Uri`, `Dns`, `Connect`, `Tls`, `Send`, `Receive`, `Parse` or `Redirect`. `ClientError.str` renders one for a human; `ClientError.retryable?` says whether another attempt could succeed, and `ClientError.delivered?` says whether the server already received the request, so a retry would repeat work it has already done.
 
@@ -244,11 +267,12 @@ given.
 | Function | Purpose |
 |----------|---------|
 | `Multipart.text-part name value` | A text form field |
-| `Multipart.file-part name filename content-type data` | A file upload part |
+| `Multipart.file-part name filename content-type data` | A file upload part; `data` is a `String` or an `(Array Byte)` |
 | `Multipart.boundary-for parts` | A boundary that occurs in no part |
 | `Multipart.generate-boundary` | A boundary from the clock, unchecked against any payload |
 | `Multipart.content-type-header boundary` | The `Content-Type` value for a boundary |
-| `Multipart.encode parts boundary` | The encoded body |
+| `Multipart.encode parts boundary` | The encoded body as a `String` |
+| `Multipart.encode-bytes parts boundary` | The same as an `(Array Byte)`, for parts that are not text |
 
 ### `RequestConfig`
 

@@ -156,6 +156,46 @@
     (for [i 0 12288] (Array.push-back! &bytes (Byte.from-int (Int.mod i 256))))
     bytes))
 
+; Twenty bytes that are not text: 250 to 255, then a NUL and up to a CR.
+(defn binary [] (Array.slice &(every-byte) 250 270))
+
+; More than a TLS record and a socket buffer hold, with no two pieces alike.
+(defn large-body []
+  (let-do [bytes []]
+    (for [i 0 300000] (Array.push-back! &bytes (Byte.from-int (Int.mod i 251))))
+    bytes))
+
+(defn echoed [bytes]
+  (status-and-body (Client.post "http://127.0.0.1:8791/echo" {} bytes)))
+
+(defn redirected [status-code]
+  (fmt "http://127.0.0.1:8791/redirect-to?url=/echo&status_code=%d" status-code))
+
+(defn echoed-after [status-code]
+  (status-and-body
+    (Client.post &(redirected status-code)
+                 {@"Content-Type" [@"image/png"]}
+                 &(binary))))
+
+(defn echoed-after-with-jar [status-code]
+  (let [jar (CookieJar.create)]
+    (status-and-body
+      (Client.post-with-jar &(redirected status-code)
+                            {@"Content-Type" [@"image/png"]}
+                            &(binary)
+                            &jar))))
+
+(defn sized [n] {@"Content-Length" [(Int.str n)]})
+
+; A file whose bytes hold the delimiter of `boundary` behind a NUL.
+(defn hiding [boundary]
+  (Multipart.file-part "f"
+                       "f.bin"
+                       "application/octet-stream"
+                       &(Array.concat
+                         &[[0b]
+                           (String.to-bytes &(String.append "\r\n--" boundary))])))
+
 (defn drain-binary [url]
   (match (Client.request-stream "GET"
                                 url
@@ -667,7 +707,7 @@
     "text-part sets name")
 
   (assert-equal test
-    &@"value"
+    &(String.to-bytes "value")
     (Part.body &(Multipart.text-part "field" "value"))
     "text-part sets body")
 
@@ -762,8 +802,9 @@
   (assert-true test
     (let [parts (parts-embedding &(Multipart.generate-boundary))]
       (not
-        (String.contains-string? (Part.body (Array.unsafe-nth &parts 0))
-                                 &(Multipart.boundary-for &parts))))
+        (String.contains-string?
+          &(String.from-bytes (Part.body (Array.unsafe-nth &parts 0)))
+          &(Multipart.boundary-for &parts))))
     "boundary-for returns a boundary absent from every body")
 
   (assert-true test
@@ -1286,6 +1327,144 @@
     "200 [ok]"
     &(status-and-body (Client.get "http://127.0.0.1:8791/head-cut/3"))
     "a blank line cut before its last byte ends the head")
+
+  ; --- binary uploads ---
+
+  (assert-equal test
+    "200 [POST 20 609c805951127f2d fafbfcfdfeff0001 image/png]"
+    &(status-and-body
+      (Client.post "http://127.0.0.1:8791/echo"
+                   {@"Content-Type" [@"image/png"]}
+                   &(binary)))
+    "post sends bytes behind a NUL")
+
+  (assert-equal test
+    "200 [POST 4 609f6e36d2405585 00616263 -]"
+    &(echoed &[0b 97b 98b 99b])
+    "post sends a body that starts with a NUL")
+
+  (assert-equal test
+    "200 [POST 5 1bd95cf6379b94fd 6162006364 -]"
+    &(echoed &[97b 98b 0b 99b 100b])
+    "post sends a body with a NUL in the middle")
+
+  (assert-equal test
+    "200 [POST 4 dc1114cd074914bd 61626300 -]"
+    &(echoed &[97b 98b 99b 0b])
+    "post sends a body that ends with a NUL")
+
+  (assert-equal test
+    "200 [POST 12288 8dec5fb0de8a0b45 0001020304050607 -]"
+    &(echoed &(every-byte))
+    "post sends every byte value")
+
+  (assert-equal test
+    "200 [POST 0 e3b0c44298fc1c14 - -]"
+    &(echoed &(the (Array Byte) []))
+    "post sends an empty array")
+
+  (assert-equal test
+    "200 [POST 300000 3c65ea93424a9c36 0001020304050607 -]"
+    &(echoed &(large-body))
+    "post sends a large binary body")
+
+  (assert-equal test
+    "200 [POST 320000 c10c7d9beb4a37b1 303030303030300a -]"
+    &(status-and-body
+      (Client.post "http://127.0.0.1:8791/echo" {} &(numbered-lines 40000)))
+    "post sends a large text body")
+
+  (assert-equal test
+    "200 [PUT 20 609c805951127f2d fafbfcfdfeff0001 -]"
+    &(status-and-body (Client.put "http://127.0.0.1:8791/echo" {} &(binary)))
+    "put sends a binary body")
+
+  (assert-equal test
+    "200 [PATCH 20 609c805951127f2d fafbfcfdfeff0001 -]"
+    &(status-and-body (Client.patch "http://127.0.0.1:8791/echo" {} &(binary)))
+    "patch sends a binary body")
+
+  (assert-equal test
+    "200 [PUT 20 609c805951127f2d fafbfcfdfeff0001 -]"
+    &(status-and-body
+      (Client.request "PUT" "http://127.0.0.1:8791/echo" (sized 20) &(binary)))
+    "request sends a binary body")
+
+  (assert-equal test
+    "200 [PUT 20 609c805951127f2d fafbfcfdfeff0001 -]"
+    &(let [cfg (RequestConfig.init 5 5 0)]
+      (status-and-body
+        (Client.put-with-config "http://127.0.0.1:8791/echo" {} &(binary) &cfg)))
+    "put-with-config sends a binary body")
+
+  (assert-equal test
+    "200 [PATCH 20 609c805951127f2d fafbfcfdfeff0001 -]"
+    &(let [jar (CookieJar.create)]
+      (status-and-body
+        (Client.patch-with-jar "http://127.0.0.1:8791/echo" {} &(binary) &jar)))
+    "patch-with-jar sends a binary body")
+
+  (assert-equal test
+    "POST 20 609c805951127f2d fafbfcfdfeff0001 -"
+    &(match (Client.request-stream "POST"
+                                   "http://127.0.0.1:8791/echo"
+                                   (sized 20)
+                                   &(binary))
+      (Result.Error e) (ClientError.message &e)
+      (Result.Success stream)
+        (let-do [drained (Client.drain-stream &stream)]
+          (ResponseStream.close stream)
+          (Result.from-success drained @"")))
+    "request-stream sends a binary body")
+
+  (assert-equal test
+    "200 [POST 20 609c805951127f2d fafbfcfdfeff0001 image/png]"
+    &(echoed-after 307)
+    "a 307 sends the same bytes again")
+
+  (assert-equal test
+    "200 [GET 0 e3b0c44298fc1c14 - -]"
+    &(echoed-after 303)
+    "a 303 drops a binary body")
+
+  (assert-equal test
+    "200 [POST 20 609c805951127f2d fafbfcfdfeff0001 image/png]"
+    &(echoed-after-with-jar 307)
+    "a 307 with a jar sends the same bytes again")
+
+  (assert-equal test
+    "200 [GET 0 e3b0c44298fc1c14 - -]"
+    &(echoed-after-with-jar 303)
+    "a 303 with a jar drops a binary body")
+
+  (assert-equal test
+    &(fmt
+      "200 [Content-Disposition: form-data; name=\"before\" | 6f6e65\nContent-Disposition: form-data; name=\"logo\"; filename=\"logo.png\" | Content-Type: image/png | %s\nContent-Disposition: form-data; name=\"after\" | 74776f\nend]"
+      &(hex &(binary)))
+    &(status-and-body
+      (Client.post-multipart "http://127.0.0.1:8791/parts"
+                             {}
+                             &[(Multipart.text-part "before" "one")
+                               (Multipart.file-part "logo"
+                                                    "logo.png"
+                                                    "image/png"
+                                                    &(binary))
+                               (Multipart.text-part "after" "two")]))
+    "post-multipart sends a binary file between two text fields")
+
+  (assert-true test
+    (let [taken (Multipart.generate-boundary)]
+      (/= &taken &(Multipart.boundary-for &[(hiding &taken)])))
+    "boundary-for finds the delimiter behind a NUL")
+
+  (assert-equal test
+    &(String.to-bytes
+      "--b\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\nCarp\r\n--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\ndata\r\n--b--\r\n")
+    &(Multipart.encode-bytes
+      &[(Multipart.text-part "n" "Carp")
+        (Multipart.file-part "f" "a.txt" "text/plain" "data")]
+      "b")
+    "encode-bytes gives the bytes of encode for text")
 
   ; --- ClientError classification ---
 

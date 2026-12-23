@@ -7,6 +7,7 @@ Run one instance per origin: `python3 server.py <port>`. All routes are
 served on every port; the cross-origin test just points at a second port.
 """
 
+import hashlib
 import socket
 import struct
 import sys
@@ -106,6 +107,15 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0) or 0)
         return self.rfile.read(n) if n else b""
 
+    def _received(self):
+        """The request body and whatever else arrives within 50 ms of it."""
+        body = self._body_bytes()
+        self.connection.settimeout(0.05)
+        try:
+            return body + self.rfile.read1(65536)
+        except OSError:
+            return body
+
     def _headers_dump(self):
         return "".join(f"{k}: {v}\n" for k, v in self.headers.items())
 
@@ -152,6 +162,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self._headers_dump())
         if path == "/post":
             return self._send(200, self._body_bytes())
+        # /echo: method, length, SHA-256 (cut), first bytes and type of what arrived
+        if path == "/echo":
+            body = self._received()
+            digest = hashlib.sha256(body).hexdigest()[:16]
+            ctype = self.headers.get("Content-Type", "-")
+            return self._send(
+                200,
+                f"{self.command} {len(body)} {digest} {body[:8].hex() or '-'} {ctype}",
+            )
+        # /parts: a line per part of a multipart body, its header lines and its data
+        if path == "/parts":
+            delimiter = b"\r\n--" + self.headers.get_boundary().encode()
+            first, *parts, last = (b"\r\n" + self._received()).split(delimiter)
+            lines = []
+            for part in parts:
+                head, _, data = part.partition(b"\r\n\r\n")
+                lines.append(" | ".join(head.decode().split("\r\n")[1:] + [data.hex()]))
+            framed = first == b"" and last == b"--\r\n"
+            return self._send(200, "\n".join(lines + ["end" if framed else "broken"]))
         if path == "/cookies":
             return self._send(200, "cookies: " + self.headers.get("Cookie", ""))
 
@@ -500,6 +529,12 @@ class Handler(BaseHTTPRequestHandler):
         self._route()
 
     def do_POST(self):
+        self._route()
+
+    def do_PUT(self):
+        self._route()
+
+    def do_PATCH(self):
         self._route()
 
     def do_DELETE(self):
