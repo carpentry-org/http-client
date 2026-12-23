@@ -1128,6 +1128,10 @@ See `RequestConfig` for timeout and redirect details.")
 The response body will be empty, but headers and status code are available.")
   (defn head [url] (request "HEAD" url (the (Map String (Array String)) {}) ""))
 
+  (hidden default-config)
+  (private default-config)
+  (defn default-config [] (RequestConfig.init 0 0 default-max-redirects))
+
   (hidden with-length)
   (private with-length)
   (defn with-length [headers body]
@@ -1143,12 +1147,12 @@ The response body will be empty, but headers and status code are available.")
   (doc post "performs an HTTP POST request with headers and body.
 Returns `(Result Response ClientError)`.")
   (defn post [url headers body]
-    (body-request "POST" url headers (body-bytes body) &(RequestConfig.default)))
+    (body-request "POST" url headers (body-bytes body) &(default-config)))
 
   (doc put "performs an HTTP PUT request with headers and body.
 Returns `(Result Response ClientError)`.")
   (defn put [url headers body]
-    (body-request "PUT" url headers (body-bytes body) &(RequestConfig.default)))
+    (body-request "PUT" url headers (body-bytes body) &(default-config)))
 
   (doc del
     "performs an HTTP DELETE request. Returns `(Result Response ClientError)`.")
@@ -1157,7 +1161,7 @@ Returns `(Result Response ClientError)`.")
   (doc patch "performs an HTTP PATCH request with headers and body.
 Returns `(Result Response ClientError)`.")
   (defn patch [url headers body]
-    (body-request "PATCH" url headers (body-bytes body) &(RequestConfig.default)))
+    (body-request "PATCH" url headers (body-bytes body) &(default-config)))
 
   (doc get-with-config "performs an HTTP GET request with the given
 `RequestConfig`. Returns `(Result Response ClientError)`.
@@ -1233,7 +1237,7 @@ Returns `(Result Response ClientError)`.
                          \"text/plain\" \"file contents\")])
 ```")
   (defn post-multipart [url headers parts]
-    (multipart-request url headers parts &(RequestConfig.default)))
+    (multipart-request url headers parts &(default-config)))
 
   (doc post-multipart-with-config "performs an HTTP POST request with a
 multipart/form-data body using the given `RequestConfig`.

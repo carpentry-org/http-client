@@ -19,7 +19,7 @@ Use `Multipart.text-part` to create a simple text field, or
       boundary (Multipart.boundary-for &parts)]
   (Client.post url
     {@\"Content-Type\" [(Multipart.content-type-header &boundary)]}
-    &(Multipart.encode &parts &boundary)))
+    &(Multipart.encode-bytes &parts &boundary)))
 ```
 
 Pick the boundary with `Multipart.boundary-for`, not with

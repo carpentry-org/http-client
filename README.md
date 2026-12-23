@@ -189,11 +189,12 @@ To build the body yourself, pick the boundary the same way:
       boundary (Multipart.boundary-for &parts)]
   (Client.post url
     {@"Content-Type" [(Multipart.content-type-header &boundary)]}
-    &(Multipart.encode &parts &boundary)))
+    &(Multipart.encode-bytes &parts &boundary)))
 ```
 
-`Multipart.encode` returns a `String`, which ends at its first NUL byte. If a
-part may hold one, use `Multipart.encode-bytes`, which returns an `(Array Byte)`.
+`Multipart.encode-bytes` returns an `(Array Byte)`, so a part can hold any bytes.
+`Multipart.encode` returns a `String`, which ends at its first NUL byte, so it is
+for text parts only.
 
 A CR or LF in a part name, filename or content type is percent-encoded as
 `%0D` and `%0A`, so an untrusted field name cannot inject header lines or a

@@ -187,6 +187,61 @@
 
 (defn sized [n] {@"Content-Length" [(Int.str n)]})
 
+(defn echoed-by-variants []
+  (let [url "http://127.0.0.1:8791/echo"
+        cfg (RequestConfig.init 5 5 0)
+        jar (CookieJar.create)
+        body (binary)]
+    (String.join "\n"
+                 &[(status-and-body (Client.post-with-config url {} &body &cfg))
+                   (status-and-body (Client.patch-with-config url {} &body &cfg))
+                   (status-and-body (Client.put-with-jar url {} &body &jar))
+                   (status-and-body
+                     (Client.request-with-config "PUT" url (sized 20) &body &cfg))
+                   (status-and-body
+                     (Client.request-with-jar "PUT" url (sized 20) &body &jar))
+                   (status-and-body
+                     (Client.request-with-jar-and-config "PUT"
+                                                         url
+                                                         (sized 20)
+                                                         &body
+                                                         &jar
+                                                         &cfg))])))
+
+(defn limited-by-config []
+  (let [url "http://127.0.0.1:8791/redirect/2"
+        cfg (RequestConfig.init 5 5 1)]
+    (String.join "\n"
+                 &[(status-and-body (Client.post-with-config url {} "x" &cfg))
+                   (status-and-body (Client.put-with-config url {} "x" &cfg))
+                   (status-and-body (Client.patch-with-config url {} "x" &cfg))
+                   (status-and-body
+                     (Client.post-multipart-with-config url
+                                                        {}
+                                                        &[(Multipart.text-part "a"
+                                                                               "b")]
+                                                        &cfg))])))
+
+(defn limited-by-default []
+  (let-do [url "http://127.0.0.1:8791/redirect/2"
+           limit Client.default-max-redirects]
+    (set! Client.default-max-redirects 1)
+    (let-do [answers [(status-and-body (Client.post url {} "x"))
+                      (status-and-body (Client.put url {} "x"))
+                      (status-and-body (Client.patch url {} "x"))
+                      (status-and-body
+                        (Client.post-multipart url
+                                               {}
+                                               &[(Multipart.text-part "a" "b")]))]]
+      (set! Client.default-max-redirects limit)
+      (String.join "\n" &answers))))
+
+(defn cookies-sent-by-post []
+  (let-do [jar (CookieJar.create)]
+    (ignore (Client.get-with-jar "http://127.0.0.1:8791/cookies/set/a/1" &jar))
+    (status-and-body
+      (Client.post-with-jar "http://127.0.0.1:8791/cookies" {} "x" &jar))))
+
 ; A file whose bytes hold the delimiter of `boundary` behind a NUL.
 (defn hiding [boundary]
   (Multipart.file-part "f"
@@ -1438,6 +1493,26 @@
     "a 303 with a jar drops a binary body")
 
   (assert-equal test
+    "200 [POST 20 609c805951127f2d fafbfcfdfeff0001 -]\n200 [PATCH 20 609c805951127f2d fafbfcfdfeff0001 -]\n200 [PUT 20 609c805951127f2d fafbfcfdfeff0001 -]\n200 [PUT 20 609c805951127f2d fafbfcfdfeff0001 -]\n200 [PUT 20 609c805951127f2d fafbfcfdfeff0001 -]\n200 [PUT 20 609c805951127f2d fafbfcfdfeff0001 -]"
+    &(echoed-by-variants)
+    "the functions with a config or a jar send a binary body")
+
+  (assert-equal test
+    "too many redirects (max 1)\ntoo many redirects (max 1)\ntoo many redirects (max 1)\ntoo many redirects (max 1)"
+    &(limited-by-config)
+    "the functions with a config and a body keep to its redirect limit")
+
+  (assert-equal test
+    "too many redirects (max 1)\ntoo many redirects (max 1)\ntoo many redirects (max 1)\ntoo many redirects (max 1)"
+    &(limited-by-default)
+    "the functions with a body keep to default-max-redirects")
+
+  (assert-equal test
+    "200 [cookies: a=1]"
+    &(cookies-sent-by-post)
+    "post-with-jar sends the cookies of the jar")
+
+  (assert-equal test
     &(fmt
       "200 [Content-Disposition: form-data; name=\"before\" | 6f6e65\nContent-Disposition: form-data; name=\"logo\"; filename=\"logo.png\" | Content-Type: image/png | %s\nContent-Disposition: form-data; name=\"after\" | 74776f\nend]"
       &(hex &(binary)))
@@ -1456,6 +1531,15 @@
     (let [taken (Multipart.generate-boundary)]
       (/= &taken &(Multipart.boundary-for &[(hiding &taken)])))
     "boundary-for finds the delimiter behind a NUL")
+
+  (assert-true test
+    (let [part (hiding &(Multipart.generate-boundary))
+          sent (hex (Part.body &part))]
+      (String.contains-string?
+        &(status-and-body
+          (Client.post-multipart "http://127.0.0.1:8791/parts" {} &[part]))
+        &sent))
+    "post-multipart checks its boundary against the parts")
 
   (assert-equal test
     &(String.to-bytes
