@@ -139,9 +139,10 @@ timeout.
 The `max-redirects` field controls how many HTTP redirects to follow.
 Pass 0 to disable redirect following entirely.
 
-**Note**: connect-timeout applies only to plain HTTP connections.
-HTTPS connections go through `TlsStream.connect`, which does not
-currently support a timeout parameter.")
+The `connect-timeout` bounds the TCP connection to each address the host name
+resolves to and, for https, the TLS handshake that follows. Each of them gets
+the full time, and name resolution is not bounded. A handshake that runs out of
+time is a `Tls` error, for which `ClientError.retryable?` is false.")
 (deftype RequestConfig [connect-timeout Int
                         read-timeout Int
                         max-redirects Int])
@@ -581,13 +582,18 @@ the latter can hold NUL bytes.
 
   (defn connect [scheme host port config]
     (if (= scheme "https")
-      (match (TlsStream.connect-classified host port)
-        (Result.Success s)
-          (do
-            (when (> @(RequestConfig.read-timeout config) 0)
-              (TlsStream.set-timeout &s @(RequestConfig.read-timeout config)))
-            (Result.Success (Connection.Secure s)))
-        (Result.Error e) (Result.Error (from-tls-error e)))
+      (let [tls-result (if (> @(RequestConfig.connect-timeout config) 0)
+              (TlsStream.connect-timeout-classified host
+                                                    port
+                                                    @(RequestConfig.connect-timeout config))
+              (TlsStream.connect-classified host port))]
+        (match tls-result
+          (Result.Success s)
+            (do
+              (when (> @(RequestConfig.read-timeout config) 0)
+                (TlsStream.set-timeout &s @(RequestConfig.read-timeout config)))
+              (Result.Success (Connection.Secure s)))
+          (Result.Error e) (Result.Error (from-tls-error e))))
       (let [tcp-result (if (> @(RequestConfig.connect-timeout config) 0)
               (TcpStream.connect-timeout-classified host
                                                     port
