@@ -37,6 +37,10 @@ and similar functions:
   (private strip-leading-dot)
   (defn strip-leading-dot [d] (if (byte-starts-with? d ".") (drop-bytes d 1) @d))
 
+  (hidden canonical-domain)
+  (private canonical-domain)
+  (defn canonical-domain [d] (strip-leading-dot &(canonical-host d)))
+
   (hidden ip-literal?)
   (private ip-literal?)
   (defn ip-literal? [host]
@@ -49,10 +53,9 @@ and similar functions:
   (hidden domain-matches?)
   (private domain-matches?)
   (defn domain-matches? [cookie-domain host]
-    (let [norm (strip-leading-dot &(canonical-host cookie-domain))
-          h (canonical-host host)]
-      (or (= &norm &h)
-          (and (not (ip-literal? &h)) (byte-ends-with? &h &(fmt ".%s" &norm))))))
+    (or (= cookie-domain host)
+        (and (not (ip-literal? host))
+             (byte-ends-with? host &(fmt ".%s" cookie-domain)))))
 
   ; a dot at neither edge, so `.com` and `com.` stay single-label
   (hidden embedded-dot?)
@@ -68,7 +71,7 @@ and similar functions:
     (let [d (Maybe.from @(Cookie.domain (JarCookie.cookie e)) @"")]
       (if @(JarCookie.host-only e)
         (= &(canonical-host &d) host)
-        (domain-matches? &d host))))
+        (domain-matches? &(canonical-domain &d) host))))
 
   (hidden path-matches?)
   (private path-matches?)
@@ -97,22 +100,32 @@ and similar functions:
           (set! out (Array.push-back out @(Array.unsafe-nth cs best)))))
       out))
 
+  (hidden same-cookie?)
+  (private same-cookie?)
+  (defn same-cookie? [a b]
+    (and (= (Cookie.name a) (Cookie.name b))
+         (and (= (Cookie.domain a) (Cookie.domain b))
+              (= (Cookie.path a) (Cookie.path b)))))
+
   (hidden store-entry!)
   (private store-entry!)
   (defn store-entry! [jar e]
-    (let [c (JarCookie.cookie e)
-          filtered (Array.reduce
-            &(fn [acc existing]
-              (let [ec (JarCookie.cookie existing)]
-                (if (and (= (Cookie.name ec) (Cookie.name c))
-                         (and (= (Cookie.domain ec) (Cookie.domain c))
-                              (= (Cookie.path ec) (Cookie.path c))))
-                  acc
-                  (Array.push-back acc @existing))))
-            (the (Array JarCookie) [])
-            (cookies jar))
-          new-arr (Array.push-back filtered @e)]
-      (set-cookies! jar new-arr)))
+    (let-do [c (JarCookie.cookie e)
+             now (Datetime.now)
+             pending (not (Cookie.expired-at? c &now))
+             kept (the (Array JarCookie) [])]
+      (for [i 0 (Array.length (cookies jar))]
+        (let [old (Array.unsafe-nth (cookies jar) i)
+              oc (JarCookie.cookie old)]
+          (cond
+            (Cookie.expired-at? oc &now) ()
+            (same-cookie? oc c)
+              (when-do pending
+                (set! kept (Array.push-back kept @e))
+                (set! pending false))
+            (set! kept (Array.push-back kept @old)))))
+      (when pending (set! kept (Array.push-back kept @e)))
+      (set-cookies! jar kept)))
 
   (hidden store-host-only!)
   (private store-host-only!)
@@ -123,10 +136,14 @@ and similar functions:
                     true)))
 
   (doc store! "stores a cookie as a domain cookie, replacing any with the same
-name, domain, and path. The cookie is trusted as given: there is no request
-origin to check it against, so prefer `store-response!` for anything that came
-off the wire.")
-  (defn store! [jar c] (store-entry! jar &(JarCookie.init @c false)))
+name, domain, and path. The domain is lowercased and loses a leading dot, as a
+`Domain` attribute does in `store-response!`; an expired cookie only removes
+the one it replaces. The cookie is otherwise trusted as given: there is no
+request origin to check it against, so prefer `store-response!` for anything
+that came off the wire.")
+  (defn store! [jar c]
+    (let [d (Maybe.apply @(Cookie.domain c) &(fn [s] (canonical-domain &s)))]
+      (store-entry! jar &(JarCookie.init (Cookie.set-domain @c d) false))))
 
   (doc store-response! "stores cookies from a response, applying RFC 6265 §5.3.
 
@@ -136,29 +153,26 @@ domain-match is rejected outright. So is one with no embedded dot — the
 pre-public-suffix-list approximation of §5.3 step 5, which lets through
 registrable multi-label suffixes such as `co.uk` — unless it is identical to
 the host, in which case the cookie is kept host-only, so `Domain=localhost`
-from `http://localhost/` still works.")
+from `http://localhost/` still works. A `Domain` attribute that is empty once
+its leading dot is dropped counts as absent.")
   (defn store-response! [jar resp url]
     (match (URI.parse url)
       (Result.Error _) ()
       (Result.Success uri)
         (let [host (canonical-host &(Maybe.from @(URI.host &uri) @""))]
           (for [i 0 (Array.length (Response.cookies resp))]
-            (let [raw (Array.unsafe-nth (Response.cookies resp) i)]
-              (match @(Cookie.domain raw)
-                (Maybe.Nothing) (store-host-only! jar raw &host)
-                (Maybe.Just d)
-                  (let [norm (strip-leading-dot &(canonical-host &d))]
-                    (cond
-                      (not (embedded-dot? &norm))
-                        (when (= &norm &host) (store-host-only! jar raw &host))
-                      (domain-matches? &norm &host)
-                        (store-entry! jar &(JarCookie.init @raw false))
-                      ()))))))))
+            (let [raw (Array.unsafe-nth (Response.cookies resp) i)
+                  d (canonical-domain &(Maybe.from @(Cookie.domain raw) @""))]
+              (cond
+                (String.empty? &d) (store-host-only! jar raw &host)
+                (not (embedded-dot? &d))
+                  (when (= &d &host) (store-host-only! jar raw &host))
+                (domain-matches? &d &host) (store! jar raw)
+                ()))))))
 
   (doc matching "returns cookies matching the given URL by domain, path,
-security, and expiry, longest path first (RFC 6265 §5.4 step 2). Cookies of
-equal path length keep their insertion order; the creation time §5.4 asks for
-as the second sort key is not recorded.
+security, and expiry, longest path first and then oldest first (RFC 6265 §5.4
+step 2). A cookie that replaced another counts as created when that one was.
 
 A cookie stored without a `Domain` attribute is host-only and matches its
 origin host alone; one stored with a `Domain` attribute also matches that
@@ -206,7 +220,8 @@ headers map. Returns headers unchanged if no cookies match.")
       (Maybe.Nothing) @headers
       (Maybe.Just hdr) (Map.put @headers &@"Cookie" &[hdr])))
 
-  (doc size "returns the number of cookies stored.")
+  (doc size "returns the number of cookies stored. Expired cookies are evicted
+whenever a cookie is stored.")
   (defn size [jar] (Array.length (cookies jar)))
 
   (doc clear! "removes all cookies.")
