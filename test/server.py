@@ -107,14 +107,15 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0) or 0)
         return self.rfile.read(n) if n else b""
 
-    def _received(self):
-        """The request body and whatever else arrives within 50 ms of it."""
+    def _sent(self):
+        """The declared body, dropping a client that stalls, and what follows it."""
+        self.connection.settimeout(3)
         body = self._body_bytes()
         self.connection.settimeout(0.05)
         try:
-            return body + self.rfile.read1(65536)
+            return body, self.rfile.read1(65536)
         except OSError:
-            return body
+            return body, b""
 
     def _headers_dump(self):
         return "".join(f"{k}: {v}\n" for k, v in self.headers.items())
@@ -162,19 +163,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self._headers_dump())
         if path == "/post":
             return self._send(200, self._body_bytes())
-        # /echo: method, length, SHA-256 (cut), first bytes and type of what arrived
+        # /echo: method, length, SHA-256 (cut), first bytes and type of the body;
+        # bytes past Content-Length are counted after a `+`
         if path == "/echo":
-            body = self._received()
+            body, extra = self._sent()
+            size = f"{len(body)}+{len(extra)}" if extra else len(body)
             digest = hashlib.sha256(body).hexdigest()[:16]
             ctype = self.headers.get("Content-Type", "-")
             return self._send(
-                200,
-                f"{self.command} {len(body)} {digest} {body[:8].hex() or '-'} {ctype}",
+                200, f"{self.command} {size} {digest} {body[:8].hex() or '-'} {ctype}"
             )
         # /parts: a line per part of a multipart body, its header lines and its data
         if path == "/parts":
             delimiter = b"\r\n--" + self.headers.get_boundary().encode()
-            first, *parts, last = (b"\r\n" + self._received()).split(delimiter)
+            first, *parts, last = (b"\r\n" + self._sent()[0]).split(delimiter)
             lines = []
             for part in parts:
                 head, _, data = part.partition(b"\r\n\r\n")
