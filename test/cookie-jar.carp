@@ -656,6 +656,26 @@
 
     (set! test
           (assert-equal &test
+            0
+            (CookieJar.size
+              &(jar-from "https://example.com/" (Maybe.Just @"..example.com")))
+            "only one leading dot in the Domain attribute is ignored"))
+
+    (set! test
+          (assert-equal &test
+            1
+            (Array.length
+              &(CookieJar.matching
+                &(CookieJar.init
+                  [(JarCookie.init
+                     (Cookie.set-domain (at-path "a" "1" "/")
+                                        (Maybe.Just @".Example.com"))
+                     false)])
+                "https://sub.example.com/"))
+            "a jar built by hand matches whatever the Domain spelling"))
+
+    (set! test
+          (assert-equal &test
             1
             (sent-to "http://localhost/"
                      (Maybe.Just @"localhost")

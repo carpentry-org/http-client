@@ -53,10 +53,9 @@ and similar functions:
   (hidden domain-matches?)
   (private domain-matches?)
   (defn domain-matches? [cookie-domain host]
-    (let [norm (canonical-domain cookie-domain)
-          h (canonical-host host)]
-      (or (= &norm &h)
-          (and (not (ip-literal? &h)) (byte-ends-with? &h &(fmt ".%s" &norm))))))
+    (or (= cookie-domain host)
+        (and (not (ip-literal? host))
+             (byte-ends-with? host &(fmt ".%s" cookie-domain)))))
 
   ; a dot at neither edge, so `.com` and `com.` stay single-label
   (hidden embedded-dot?)
@@ -72,7 +71,7 @@ and similar functions:
     (let [d (Maybe.from @(Cookie.domain (JarCookie.cookie e)) @"")]
       (if @(JarCookie.host-only e)
         (= &(canonical-host &d) host)
-        (domain-matches? &d host))))
+        (domain-matches? &(canonical-domain &d) host))))
 
   (hidden path-matches?)
   (private path-matches?)
