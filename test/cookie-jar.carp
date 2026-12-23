@@ -35,6 +35,17 @@
 (defn sent-to [url domain target]
   (Array.length &(CookieJar.matching &(jar-from url domain) target)))
 
+(defn jar-after [url set-cookies]
+  (let-do [jar (CookieJar.create)]
+    (for [i 0 (Array.length set-cookies)]
+      (match (Response.parse
+          &(fmt
+            "HTTP/1.1 200 OK\r\nSet-Cookie: %s\r\n\r\n"
+            (Array.unsafe-nth set-cookies i)))
+        (Result.Success resp) (CookieJar.store-response! &jar &resp url)
+        _ ()))
+    jar))
+
 (defn jar-with-path [path]
   (let-do [jar (CookieJar.create)]
     (CookieJar.store! &jar
@@ -738,5 +749,94 @@
               (CookieJar.store! &jar &(at-path "x" "1" "/ab"))
               (CookieJar.cookie-header &jar "https://example.com/ab/z"))
             "cookies of equal path length keep their insertion order"))
+
+    (set! test
+          (assert-equal &test
+            &(Maybe.Just @"a=3; b=2")
+            &(let-do [jar (CookieJar.create)]
+              (CookieJar.store! &jar &(at-path "a" "1" "/"))
+              (CookieJar.store! &jar &(at-path "b" "2" "/"))
+              (CookieJar.store! &jar &(at-path "a" "3" "/"))
+              (CookieJar.cookie-header &jar "https://example.com/"))
+            "a replacing cookie takes the replaced one's place"))
+
+    (set! test
+          (assert-equal &test
+            &(Maybe.Just @"sid=2")
+            &(CookieJar.cookie-header
+              &(jar-after "http://example.com/"
+                          &[@"sid=1; Domain=example.com"
+                            @"sid=2; Domain=.example.com"])
+              "http://example.com/")
+            "a leading-dot Domain replaces the cookie stored without the dot"))
+
+    (set! test
+          (assert-equal &test
+            &(Maybe.Just @"sid=2")
+            &(CookieJar.cookie-header
+              &(jar-after "http://example.com/"
+                          &[@"sid=1; Domain=example.com"
+                            @"sid=2; Domain=EXAMPLE.com"])
+              "http://example.com/")
+            "a Domain differing only in case replaces the cookie"))
+
+    (set! test
+          (assert-equal &test
+            0
+            (Array.length
+              &(CookieJar.matching
+                &(jar-after "http://example.com/"
+                            &[@"sid=1; Domain=example.com"
+                              @"sid=; Domain=.example.com; Max-Age=0"])
+                "http://example.com/"))
+            "a leading-dot Max-Age=0 deletes the cookie stored without the dot"))
+
+    (set! test
+          (assert-equal &test
+            0
+            (CookieJar.size
+              &(jar-after "http://example.com/"
+                          &[@"sid=1; Domain=example.com"
+                            @"sid=; Domain=.example.com; Max-Age=0"]))
+            "a deletion leaves no expired cookie in the jar"))
+
+    (set! test
+          (assert-equal &test
+            &(Maybe.Just @"sid=new")
+            &(let-do [jar (jar-from "http://example.com/"
+                                    (Maybe.Just @"example.com"))]
+              (CookieJar.store! &jar
+                                &(Cookie.init @"sid"
+                                              @"new"
+                                              @"/"
+                                              (Maybe.Nothing)
+                                              (Maybe.Just @".Example.com")
+                                              false
+                                              false
+                                              (SameSite.Lax)))
+              (CookieJar.cookie-header &jar "http://example.com/"))
+            "store! replaces a stored response cookie whatever the Domain spelling"))
+
+    (set! test
+          (assert-equal &test
+            &[1 0]
+            &[(sent-to "https://example.com/"
+                       (Maybe.Just @"")
+                       "https://example.com/")
+              (sent-to "https://example.com/"
+                       (Maybe.Just @"")
+                       "https://sub.example.com/")]
+            "an empty Domain is ignored, leaving the cookie host-only"))
+
+    (set! test
+          (assert-equal &test
+            &[1 0]
+            &[(sent-to "https://example.com/"
+                       (Maybe.Just @".")
+                       "https://example.com/")
+              (sent-to "https://example.com/"
+                       (Maybe.Just @".")
+                       "https://sub.example.com/")]
+            "a lone-dot Domain is ignored, leaving the cookie host-only"))
 
     test))
