@@ -57,9 +57,10 @@ redirect limit:
 ```
 
 All `-with-config` variants accept a `&RequestConfig` as the last argument.
-A timeout of 0 or negative (the default) means no timeout. Connect-timeout
-applies only to plain HTTP; HTTPS connections go through `TlsStream.connect`,
-which does not support a timeout parameter.
+A timeout of 0 or negative (the default) means no timeout. The connect timeout
+bounds the TCP connection to each address the host name resolves to and, for
+https, the TLS handshake that follows. Each of them gets the full time, and name
+resolution is not bounded.
 
 ### Streaming
 

@@ -247,6 +247,19 @@
               (if (String.starts-with? &msg "read error: ") @"read error" msg)))]
     (fmt "%s: %s" &(error-kind res) &shown)))
 
+; The kernel completes the TCP connection, but nothing answers the handshake.
+(defn unanswered-handshake []
+  (match (TcpListener.bind "127.0.0.1" 0)
+    (Result.Error e) (fmt "cannot listen: %s" &e)
+    (Result.Success l)
+      (let-do [cfg (RequestConfig.init 1 0 10)
+               url (fmt "https://127.0.0.1:%d/" (TcpListener.local-port &l))
+               outcome (match (Client.get-with-config &url &cfg)
+                 (Result.Success _) @"ok"
+                 (Result.Error e) (ClientError.str &e))]
+        (TcpListener.close l)
+        outcome)))
+
 (def probe-names
   [@"CONTENT-TYPE"
    @"Content-Encoding"
@@ -660,6 +673,11 @@
       (Result.error?
         &(Client.get-with-config "http://127.0.0.1:8791/delay/10" &cfg)))
     "read-timeout causes error on slow response")
+
+  (assert-equal test
+    "TLS handshake failed: handshake timed out"
+    &(without-waiting &unanswered-handshake)
+    "connect-timeout ends a TLS handshake that gets no answer")
 
   (assert-equal test
     &@"field"
