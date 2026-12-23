@@ -41,6 +41,20 @@
       (do (ignore (Client.drain-stream &s)) (ResponseStream.close s))
     (Result.Error _) ()))
 
+(defn drain-binary []
+  (match (Client.request-stream "GET"
+                                "http://127.0.0.1:8791/binary/every/chunked"
+                                (no-headers)
+                                "")
+    (Result.Success s)
+      (do (ignore (Client.drain-bytes &s)) (ResponseStream.close s))
+    (Result.Error _) ()))
+
+(defn nul-body []
+  (ignore (Client.get "http://127.0.0.1:8791/binary/png/length")))
+
+(defn nul-head [] (ignore (Client.get "http://127.0.0.1:8791/head-nul")))
+
 (defn with-jar []
   (let [jar (CookieJar.create)]
     (ignore (Client.get-with-jar "http://127.0.0.1:8791/cookies/set/a/1" &jar))))
@@ -54,4 +68,7 @@
   (assert-equal test 0l (leaked too-many-interim) "too many 1xx responses")
   (assert-equal test 0l (leaked reset-head) "a reset inside the response head")
   (assert-equal test 0l (leaked poll-and-close) "a polled and closed stream")
+  (assert-equal test 0l (leaked drain-binary) "a body read with drain-bytes")
+  (assert-equal test 0l (leaked nul-body) "a NUL in a String body")
+  (assert-equal test 0l (leaked nul-head) "a NUL in the response head")
   (assert-equal test 0l (leaked with-jar) "a request through a cookie jar"))

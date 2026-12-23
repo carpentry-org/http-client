@@ -139,6 +139,74 @@
         (ResponseStream.close stream)
         first)))
 
+(defn hex [bytes]
+  (let-do [sb (StringBuf.create)]
+    (foreach [b bytes] (StringBuf.append-str &sb &(fmt "%02x" (Byte.to-int @b))))
+    (StringBuf.into-string sb)))
+
+(defn png-hex []
+  @"89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de")
+
+(defn nul-message []
+  @"the body has a NUL byte, which a String can't hold: read it with ResponseStream.poll-bytes or Client.drain-bytes")
+
+; The body of the `/binary/every` routes.
+(defn every-byte []
+  (let-do [bytes []]
+    (for [i 0 12288] (Array.push-back! &bytes (Byte.from-int (Int.mod i 256))))
+    bytes))
+
+(defn drain-binary [url]
+  (match (Client.request-stream "GET"
+                                url
+                                (the (Map String (Array String)) {})
+                                "")
+    (Result.Error e) (Result.Error e)
+    (Result.Success stream)
+      (let-do [drained (Client.drain-bytes &stream)]
+        (ResponseStream.close stream)
+        drained)))
+
+; A body read with `drain-bytes` in hex, or the error text.
+(defn drained-hex [url]
+  (match (drain-binary url)
+    (Result.Success body) (hex &body)
+    (Result.Error e) (ClientError.message &e)))
+
+; `streamed` with `poll-bytes`, in hex; an empty piece shows as a dot.
+(defn streamed-hex [url]
+  (match (Client.request-stream "GET"
+                                url
+                                (the (Map String (Array String)) {})
+                                "")
+    (Result.Error e) (ClientError.message &e)
+    (Result.Success stream)
+      (let-do [body @""]
+        (while-do true
+          (match (ResponseStream.poll-bytes &stream)
+            (Maybe.Nothing) (break)
+            (Maybe.Just piece)
+              (set! body
+                    (String.append &body
+                                   &(if (Array.empty? &piece) @"." (hex &piece))))))
+        (let-do [ended (match @(ResponseStream.error &stream)
+                   (Maybe.Just e) (ClientError.message &e)
+                   (Maybe.Nothing) @"clean")]
+          (ResponseStream.close stream)
+          (fmt "[%s] %s" &body &ended)))))
+
+; The data the first `poll-bytes` of a stream hands out, in hex.
+(defn first-poll-hex [url]
+  (match (Client.request-stream "GET"
+                                url
+                                (the (Map String (Array String)) {})
+                                "")
+    (Result.Error e) (ClientError.message &e)
+    (Result.Success stream)
+      (let-do [first (Maybe.from (ResponseStream.poll-bytes &stream) [])]
+        (ResponseStream.close stream)
+        (hex &first))))
+
 (defn numbered-lines [n]
   (let-do [sb (StringBuf.create)]
     (for [i 0 n] (StringBuf.append-str &sb &(fmt "%07d\n" i)))
@@ -1050,6 +1118,153 @@
     "malformed chunked body: truncated chunk data"
     &(drained-body "http://127.0.0.1:8791/chunked-truncated")
     "drain-stream reports the framing error instead of a short body")
+
+  ; --- binary bodies ---
+
+  (assert-equal test
+    &(png-hex)
+    &(drained-hex "http://127.0.0.1:8791/binary/png/length")
+    "drain-bytes returns a binary Content-Length body")
+
+  (assert-equal test
+    &(png-hex)
+    &(drained-hex "http://127.0.0.1:8791/binary/png/chunked")
+    "drain-bytes returns a binary chunked body")
+
+  (assert-equal test
+    &(png-hex)
+    &(drained-hex "http://127.0.0.1:8791/binary/png/close")
+    "drain-bytes returns a binary body that ends with the connection")
+
+  (assert-equal test
+    &(fmt "[%s] clean" &(png-hex))
+    &(streamed-hex "http://127.0.0.1:8791/binary/png/length")
+    "poll-bytes yields a binary Content-Length body")
+
+  (assert-equal test
+    &(fmt "[%s] clean" &(png-hex))
+    &(streamed-hex "http://127.0.0.1:8791/binary/png/chunked")
+    "poll-bytes yields a binary chunked body")
+
+  (assert-equal test
+    &(fmt "[%s] clean" &(png-hex))
+    &(streamed-hex "http://127.0.0.1:8791/binary/png/close")
+    "poll-bytes yields a binary body that ends with the connection")
+
+  (assert-equal test
+    "00616263"
+    &(drained-hex "http://127.0.0.1:8791/binary/lead/length")
+    "a body that starts with a NUL is whole")
+
+  (assert-equal test
+    "61626300"
+    &(drained-hex "http://127.0.0.1:8791/binary/trail/close")
+    "a body that ends with a NUL is whole")
+
+  (assert-equal test
+    "[61626300] clean"
+    &(streamed-hex "http://127.0.0.1:8791/binary/trail/chunked")
+    "a NUL right before a chunk's CRLF is part of the chunk")
+
+  (assert-true test
+    (match (drain-binary "http://127.0.0.1:8791/binary/every/length")
+      (Result.Success body) (= &(every-byte) &body)
+      _ false)
+    "a Content-Length body of several reads keeps every byte value")
+
+  (assert-true test
+    (match (drain-binary "http://127.0.0.1:8791/binary/every/chunked")
+      (Result.Success body) (= &(every-byte) &body)
+      _ false)
+    "a chunked body of several reads keeps every byte value")
+
+  (assert-equal test
+    "[00616263] clean"
+    &(streamed-hex "http://127.0.0.1:8791/binary/lead/extra")
+    "bytes past Content-Length are not part of a binary body")
+
+  (assert-equal test
+    "receive"
+    &(error-kind (drain-binary "http://127.0.0.1:8791/binary/png/short"))
+    "a truncated binary body is a Receive error")
+
+  (assert-equal test
+    &(fmt
+      "[%s] truncated body: the connection closed before Content-Length bytes arrived"
+      &(png-hex))
+    &(streamed-hex "http://127.0.0.1:8791/binary/png/short")
+    "poll-bytes hands out what arrived of a truncated body")
+
+  (assert-equal test
+    "[] clean"
+    &(streamed-hex "http://127.0.0.1:8791/binary/empty/length")
+    "poll-bytes yields nothing for an empty body")
+
+  (assert-equal test
+    ""
+    &(drained-hex "http://127.0.0.1:8791/binary/empty/chunked")
+    "drain-bytes returns an empty chunked body")
+
+  (assert-equal test
+    "68656c6c6f20"
+    &(without-waiting
+      &(fn [] (first-poll-hex "http://127.0.0.1:8791/chunked-held-half")))
+    "poll-bytes hands out the part of a chunk that has arrived")
+
+  (assert-equal test
+    &(nul-message)
+    &(status-and-body (Client.get "http://127.0.0.1:8791/binary/png/length"))
+    "get on a Content-Length body with a NUL names the byte functions")
+
+  (assert-equal test
+    &(nul-message)
+    &(status-and-body (Client.get "http://127.0.0.1:8791/binary/png/chunked"))
+    "get on a chunked body with a NUL is an error")
+
+  (assert-equal test
+    &(nul-message)
+    &(status-and-body (Client.get "http://127.0.0.1:8791/binary/trail/close"))
+    "get does not cut a body at a NUL and call it whole")
+
+  (assert-equal test
+    "parse"
+    &(error-kind (Client.get "http://127.0.0.1:8791/binary/png/length"))
+    "a NUL in a String body is a Parse error")
+
+  (assert-equal test
+    "retryable=false delivered=true"
+    &(retry-shape (Client.get "http://127.0.0.1:8791/binary/png/length"))
+    "a NUL in a String body is not worth retrying")
+
+  (assert-equal test
+    &(fmt "[abc] %s" &(nul-message))
+    &(streamed "http://127.0.0.1:8791/chunked-late-nul")
+    "poll yields the text before a chunk with a NUL, then fails")
+
+  (assert-equal test
+    "NUL byte in the response head"
+    &(status-and-body (Client.get "http://127.0.0.1:8791/head-nul"))
+    "a NUL in the response head is an error")
+
+  (assert-equal test
+    "parse"
+    &(error-kind (Client.get "http://127.0.0.1:8791/head-nul"))
+    "a NUL in the response head is a Parse error")
+
+  (assert-equal test
+    "200 [ok]"
+    &(status-and-body (Client.get "http://127.0.0.1:8791/head-cut/1"))
+    "a blank line cut after its first byte ends the head")
+
+  (assert-equal test
+    "200 [ok]"
+    &(status-and-body (Client.get "http://127.0.0.1:8791/head-cut/2"))
+    "a blank line cut in the middle ends the head")
+
+  (assert-equal test
+    "200 [ok]"
+    &(status-and-body (Client.get "http://127.0.0.1:8791/head-cut/3"))
+    "a blank line cut before its last byte ends the head")
 
   ; --- ClientError classification ---
 
