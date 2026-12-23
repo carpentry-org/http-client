@@ -23,8 +23,9 @@
 ; `from-bytes` copies all of `b`, so a short range is cut out first
 (hidden bytes-text)
 (defn bytes-text [b from to]
-  (if (< (- to from) 8)
-    (String.from-bytes &(Array.slice b from to))
+  (cond
+    (= (- to from) (Array.length b)) (String.from-bytes b)
+    (< (- to from) 8) (String.from-bytes &(Array.slice b from to))
     (String.byte-slice &(String.from-bytes b) from to)))
 
 (hidden crlf-at?)
