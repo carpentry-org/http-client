@@ -119,11 +119,11 @@ and similar functions:
         (let [old (Array.unsafe-nth (cookies jar) i)
               oc (JarCookie.cookie old)]
           (cond
+            (Cookie.expired-at? oc &now) ()
             (same-cookie? oc c)
               (when-do pending
                 (set! kept (Array.push-back kept @e))
                 (set! pending false))
-            (Cookie.expired-at? oc &now) ()
             (set! kept (Array.push-back kept @old)))))
       (when pending (set! kept (Array.push-back kept @e)))
       (set-cookies! jar kept)))

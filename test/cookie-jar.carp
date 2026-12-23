@@ -88,6 +88,12 @@
                false
                (SameSite.Lax)))
 
+(defn expired [name]
+  (JarCookie.init
+    (Cookie.set-expires (at-path name "1" "/")
+                        (Maybe.Just (Datetime.from-unix-timestamp 0l)))
+    false))
+
 (defn cookie-jar-tests [state]
   (let-do [test @state]
     (set! test
@@ -759,6 +765,28 @@
               (CookieJar.store! &jar &(at-path "a" "3" "/"))
               (CookieJar.cookie-header &jar "https://example.com/"))
             "a replacing cookie takes the replaced one's place"))
+
+    (set! test
+          (assert-equal &test
+            &[@"b=2" @"a=3"]
+            &(let-do [jar (CookieJar.init
+                        [(expired "a")
+                         (JarCookie.init (at-path "b" "2" "/") false)
+                         (expired "c")])]
+              (CookieJar.store! &jar &(at-path "a" "3" "/"))
+              (Array.copy-map
+                &(fn [e] (Cookie.kv (JarCookie.cookie e)))
+                (CookieJar.cookies &jar)))
+            "storing evicts expired cookies, the new cookie's namesake included"))
+
+    (set! test
+          (assert-equal &test
+            &(Maybe.Just @"a=2; a=1")
+            &(let-do [jar (CookieJar.create)]
+              (CookieJar.store! &jar &(at-path "a" "1" "/"))
+              (CookieJar.store! &jar &(at-path "a" "2" "/ab"))
+              (CookieJar.cookie-header &jar "https://example.com/ab"))
+            "the same name on another path is another cookie"))
 
     (set! test
           (assert-equal &test
