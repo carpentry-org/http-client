@@ -5,7 +5,7 @@ Use `Multipart.text-part` to create a simple text field, or
   [name String
    filename (Maybe String)
    content-type (Maybe String)
-   body String])
+   body (Array Byte)])
 
 (doc Multipart "provides multipart/form-data encoding for HTTP requests
 (RFC 7578).
@@ -19,7 +19,7 @@ Use `Multipart.text-part` to create a simple text field, or
       boundary (Multipart.boundary-for &parts)]
   (Client.post url
     {@\"Content-Type\" [(Multipart.content-type-header &boundary)]}
-    &(Multipart.encode &parts &boundary)))
+    &(Multipart.encode-bytes &parts &boundary)))
 ```
 
 Pick the boundary with `Multipart.boundary-for`, not with
@@ -66,22 +66,26 @@ splitting the message.
           (set! ok false)))
       ok))
 
-  (hidden tally-text!)
-  (private tally-text!)
-  (defn tally-text! [counts text needle]
-    (let-do [haystack (String.to-bytes text)
-             nb (String.to-bytes needle)
-             n (Array.length &haystack)
+  (hidden tally-bytes!)
+  (private tally-bytes!)
+  (defn tally-bytes! [counts haystack needle]
+    (let-do [nb (String.to-bytes needle)
+             n (Array.length haystack)
              m (Array.length &nb)
              found false]
       (when-do (>= n m)
         (for [i 0 (Int.inc (- n m))]
-          (when-do (matches-at? &haystack &nb i)
+          (when-do (matches-at? haystack &nb i)
             (set! found true)
             (when-do (< (+ i m) n)
-              (let [b (Byte.to-int @(Array.unsafe-nth &haystack (+ i m)))]
+              (let [b (Byte.to-int @(Array.unsafe-nth haystack (+ i m)))]
                 (Array.aset! counts b (Int.inc @(Array.unsafe-nth counts b))))))))
       found))
+
+  (hidden tally-text!)
+  (private tally-text!)
+  (defn tally-text! [counts text needle]
+    (tally-bytes! counts &(String.to-bytes text) needle))
 
   (hidden tally-parts!)
   (private tally-parts!)
@@ -90,7 +94,7 @@ splitting the message.
       (for [i 0 (Array.length parts)]
         (let-do [part (Array.unsafe-nth parts i)]
           (when (tally-text! counts (Part.name part) needle) (set! found true))
-          (when (tally-text! counts (Part.body part) needle) (set! found true))
+          (when (tally-bytes! counts (Part.body part) needle) (set! found true))
           (match-ref (Part.filename part)
             (Maybe.Just fname)
               (when (tally-text! counts fname needle) (set! found true))
@@ -117,12 +121,15 @@ splitting the message.
 
   (doc text-part "creates a text form field part with the given name and value.")
   (defn text-part [name value]
-    (Part.init @name (Maybe.Nothing) (Maybe.Nothing) @value))
+    (Part.init @name (Maybe.Nothing) (Maybe.Nothing) (String.to-bytes value)))
 
   (doc file-part "creates a file upload part with a filename and content type.
-The `data` parameter is the raw file contents as a string.")
+The `data` parameter is the raw file contents, a `String` or an `(Array Byte)`.")
   (defn file-part [name filename content-type data]
-    (Part.init @name (Maybe.Just @filename) (Maybe.Just @content-type) @data))
+    (Part.init @name
+               (Maybe.Just @filename)
+               (Maybe.Just @content-type)
+               (body-bytes data)))
 
   (doc generate-boundary
     "generates a boundary string for multipart encoding, using the current
@@ -159,6 +166,48 @@ given boundary.")
   (defn content-type-header [boundary]
     (String.append "multipart/form-data; boundary=" boundary))
 
+  (hidden part-head)
+  (private part-head)
+  ; the delimiter and the header fields in front of a part's body
+  (defn part-head [part boundary]
+    (let-do [sb (StringBuf.create)]
+      (StringBuf.append-str &sb "--")
+      (StringBuf.append-str &sb boundary)
+      (StringBuf.append-crlf &sb)
+      (StringBuf.append-str &sb "Content-Disposition: form-data; name=\"")
+      (StringBuf.append-str &sb
+                            &(escape-quotes &(escape-newlines (Part.name part))))
+      (StringBuf.append-str &sb "\"")
+      (match-ref (Part.filename part)
+        (Maybe.Just fname)
+          (do
+            (StringBuf.append-str &sb "; filename=\"")
+            (StringBuf.append-str &sb &(escape-quotes &(escape-newlines fname)))
+            (StringBuf.append-str &sb "\""))
+        (Maybe.Nothing) ())
+      (StringBuf.append-crlf &sb)
+      (match-ref (Part.content-type part)
+        (Maybe.Just ct)
+          (do
+            (StringBuf.append-str &sb "Content-Type: ")
+            (StringBuf.append-str &sb &(escape-newlines ct))
+            (StringBuf.append-crlf &sb))
+        (Maybe.Nothing) ())
+      (StringBuf.append-crlf &sb)
+      (StringBuf.into-string sb)))
+
+  (doc encode-bytes "encodes an array of parts like `encode`, as an
+`(Array Byte)`, so a part can hold any bytes.")
+  (defn encode-bytes [parts boundary]
+    (let-do [pieces []]
+      (for [i 0 (Array.length parts)]
+        (let-do [part (Array.unsafe-nth parts i)]
+          (Array.push-back! &pieces (String.to-bytes &(part-head part boundary)))
+          (Array.push-back! &pieces @(Part.body part))
+          (Array.push-back! &pieces (String.to-bytes "\r\n"))))
+      (Array.push-back! &pieces (String.to-bytes &(fmt "--%s--\r\n" boundary)))
+      (join-bytes &pieces)))
+
   (doc encode
     "encodes an array of parts into a multipart/form-data body string using
 the given boundary (RFC 7578).
@@ -170,39 +219,9 @@ A CR or LF in a part name, filename or content type would end the header line
 and let the rest of the value pose as headers or as a further part, so both
 are percent-encoded as %0D and %0A, following the same rule as HTML form
 submission. Quotes in a name or filename are backslash-escaped. Values
-without those characters are emitted unchanged.")
+without those characters are emitted unchanged.
+
+A `String` ends at its first NUL byte, so encode a part that holds one with
+`encode-bytes`.")
   (defn encode [parts boundary]
-    (let-do [sb (StringBuf.create)]
-      (for [i 0 (Array.length parts)]
-        (let-do [part (Array.unsafe-nth parts i)]
-          (StringBuf.append-str &sb "--")
-          (StringBuf.append-str &sb boundary)
-          (StringBuf.append-crlf &sb)
-          (StringBuf.append-str &sb "Content-Disposition: form-data; name=\"")
-          (StringBuf.append-str &sb
-                                &(escape-quotes &(escape-newlines (Part.name part))))
-          (StringBuf.append-str &sb "\"")
-          (match-ref (Part.filename part)
-            (Maybe.Just fname)
-              (do
-                (StringBuf.append-str &sb "; filename=\"")
-                (StringBuf.append-str &sb
-                                      &(escape-quotes &(escape-newlines fname)))
-                (StringBuf.append-str &sb "\""))
-            (Maybe.Nothing) ())
-          (StringBuf.append-crlf &sb)
-          (match-ref (Part.content-type part)
-            (Maybe.Just ct)
-              (do
-                (StringBuf.append-str &sb "Content-Type: ")
-                (StringBuf.append-str &sb &(escape-newlines ct))
-                (StringBuf.append-crlf &sb))
-            (Maybe.Nothing) ())
-          (StringBuf.append-crlf &sb)
-          (StringBuf.append-str &sb (Part.body part))
-          (StringBuf.append-crlf &sb)))
-      (StringBuf.append-str &sb "--")
-      (StringBuf.append-str &sb boundary)
-      (StringBuf.append-str &sb "--")
-      (StringBuf.append-crlf &sb)
-      (StringBuf.into-string sb))))
+    (String.from-bytes &(encode-bytes parts boundary))))

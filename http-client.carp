@@ -51,6 +51,24 @@
 (defn uri-scheme [uri]
   (String.ascii-to-lower &(Maybe.from @(URI.scheme uri) @"http")))
 
+(doc body-bytes "returns the bytes of a request body, which is a `String` or an
+`(Array Byte)`.")
+(definterface body-bytes (λ [&a] (Array Byte)))
+(implements body-bytes String.to-bytes)
+
+(hidden copy-bytes)
+(defn copy-bytes [b] (the (Array Byte) @b))
+(implements body-bytes copy-bytes)
+
+; core's `Array.concat` goes byte by byte, so text is joined in a StringBuf
+(hidden join-bytes)
+(defn join-bytes [pieces]
+  (let-do [sb (StringBuf.create)]
+    (foreach [piece pieces] (StringBuf.append-bytes &sb piece))
+    (let [n (StringBuf.length &sb)
+          text (String.to-bytes &(StringBuf.into-string sb))]
+      (if (= (Array.length &text) n) text (Array.concat pieces)))))
+
 (load "src/multipart.carp")
 (load "src/cookie-jar.carp")
 
@@ -71,6 +89,12 @@ the HTTP client to dispatch send/read over either transport.")
     (match-ref conn
       (Connection.Plain s) (TcpStream.send s msg)
       (Connection.Secure s) (TlsStream.send s msg)))
+
+  (doc send-bytes "sends an `(Array Byte)` over the connection.")
+  (defn send-bytes [conn data]
+    (match-ref conn
+      (Connection.Plain s) (TcpStream.send-bytes s data)
+      (Connection.Secure s) (TlsStream.send-bytes s data)))
 
   (doc read "reads from the connection. Returns `(Result String String)`.")
   (defn read [conn]
@@ -495,6 +519,9 @@ A `String` can't hold a NUL byte, so a chunk with one ends the stream with a
 
 (doc Client "is an HTTP client that supports both HTTP and HTTPS.
 
+Every function that takes a `body` takes a `String` or an `(Array Byte)`; only
+the latter can hold NUL bytes.
+
 ## Basic GET
 ```
 (match (Client.get \"https://example.com/\")
@@ -574,6 +601,21 @@ A `String` can't hold a NUL byte, so a chunk with one ends the stream with a
               (Result.Success (Connection.Plain s)))
           (Result.Error e) (Result.Error (from-connect-error e))))))
 
+  ; the largest TCP segment
+  (hidden max-joined)
+  (private max-joined)
+  (def max-joined 65536)
+
+  (hidden send-request)
+  (private send-request)
+  ; a second small write could wait for the server to acknowledge the first
+  (defn send-request [conn head body]
+    (if (<= (Array.length body) max-joined)
+      (Connection.send-bytes conn &(join-bytes &[(String.to-bytes head) @body]))
+      (match (Connection.send conn head)
+        (Result.Error e) (Result.Error e)
+        (Result.Success _) (Connection.send-bytes conn body))))
+
   (hidden build-and-send)
   (private build-and-send)
   (defn build-and-send [verb url headers body config]
@@ -596,8 +638,8 @@ A `String` can't hold a NUL byte, so a chunk with one ends the stream with a
                       conn-vals [@"close"]
                       with-host (Map.put headers &@"Host" &host-vals)
                       full-headers (Map.put with-host &@"Connection" &conn-vals)
-                      req (Request.request @verb uri [] full-headers @body)]
-                  (match (Connection.send &conn &(Request.str &req))
+                      req (Request.request @verb uri [] full-headers @"")]
+                  (match (send-request &conn &(Request.str &req) body)
                     (Result.Success _) (Result.Success conn)
                     (Result.Error e)
                       (do
@@ -882,7 +924,7 @@ to follow. Used by `request`, `request-stream`, and convenience methods.")
   (defn request-stream- [verb url headers body config]
     (let-do [cur-verb @verb
              cur-url @url
-             cur-body @body
+             cur-body body
              cur-headers headers
              max-redir @(RequestConfig.max-redirects config)
              remaining max-redir
@@ -931,7 +973,7 @@ to follow. Used by `request`, `request-stream`, and convenience methods.")
                                 (set! cur-url new-url)
                                 (let-do [new-verb (redirect-verb code &cur-verb)]
                                   (when-do (/= &new-verb &cur-verb)
-                                    (set! cur-body @"")
+                                    (set! cur-body [])
                                     (set! cur-headers
                                           (remove-content-headers &cur-headers)))
                                   (set! cur-verb new-verb))
@@ -959,7 +1001,7 @@ For 307 and 308 responses the original method and body are preserved.
 Pass 0 to disable redirect following.")
   (defn request-stream-with-max-redirects [verb url headers body max-redirects]
     (let [cfg (RequestConfig.init 0 0 max-redirects)]
-      (request-stream- verb url headers body &cfg)))
+      (request-stream- verb url headers (body-bytes body) &cfg)))
 
   (doc request-stream "sends an HTTP request and returns a `ResponseStream` for
 reading the response body incrementally. Follows up to `default-max-redirects`
@@ -986,7 +1028,7 @@ See `request-stream-with-max-redirects` to control the redirect limit.")
 
 See `RequestConfig` for timeout and redirect details.")
   (defn request-stream-with-config [verb url headers body config]
-    (request-stream- verb url headers body config))
+    (request-stream- verb url headers (body-bytes body) config))
 
   (doc drain-stream "reads a `ResponseStream` to completion and returns the
 fully decoded body.
@@ -1086,20 +1128,31 @@ See `RequestConfig` for timeout and redirect details.")
 The response body will be empty, but headers and status code are available.")
   (defn head [url] (request "HEAD" url (the (Map String (Array String)) {}) ""))
 
+  (hidden default-config)
+  (private default-config)
+  (defn default-config [] (RequestConfig.init 0 0 default-max-redirects))
+
+  (hidden with-length)
+  (private with-length)
+  (defn with-length [headers body]
+    (let [cl-vals [(Int.str (Array.length body))]]
+      (Map.put headers &@"Content-Length" &cl-vals)))
+
   (hidden body-request)
   (private body-request)
-  (defn body-request [verb url headers body]
-    (let [cl-vals [(Int.str (String.length body))]
-          hdrs (Map.put headers &@"Content-Length" &cl-vals)]
-      (request verb url hdrs body)))
+  (defn body-request [verb url headers body config]
+    (let [hdrs (with-length headers &body)]
+      (collect-response (request-stream- verb url hdrs body config))))
 
   (doc post "performs an HTTP POST request with headers and body.
 Returns `(Result Response ClientError)`.")
-  (defn post [url headers body] (body-request "POST" url headers body))
+  (defn post [url headers body]
+    (body-request "POST" url headers (body-bytes body) &(default-config)))
 
   (doc put "performs an HTTP PUT request with headers and body.
 Returns `(Result Response ClientError)`.")
-  (defn put [url headers body] (body-request "PUT" url headers body))
+  (defn put [url headers body]
+    (body-request "PUT" url headers (body-bytes body) &(default-config)))
 
   (doc del
     "performs an HTTP DELETE request. Returns `(Result Response ClientError)`.")
@@ -1107,7 +1160,8 @@ Returns `(Result Response ClientError)`.")
 
   (doc patch "performs an HTTP PATCH request with headers and body.
 Returns `(Result Response ClientError)`.")
-  (defn patch [url headers body] (body-request "PATCH" url headers body))
+  (defn patch [url headers body]
+    (body-request "PATCH" url headers (body-bytes body) &(default-config)))
 
   (doc get-with-config "performs an HTTP GET request with the given
 `RequestConfig`. Returns `(Result Response ClientError)`.
@@ -1129,24 +1183,17 @@ See `RequestConfig` for timeout and redirect details.")
                          ""
                          config))
 
-  (hidden body-request-with-config)
-  (private body-request-with-config)
-  (defn body-request-with-config [verb url headers body config]
-    (let [cl-vals [(Int.str (String.length body))]
-          hdrs (Map.put headers &@"Content-Length" &cl-vals)]
-      (request-with-config verb url hdrs body config)))
-
   (doc post-with-config "performs an HTTP POST request with the given
 `RequestConfig`. Returns `(Result Response ClientError)`.
 See `RequestConfig` for timeout and redirect details.")
   (defn post-with-config [url headers body config]
-    (body-request-with-config "POST" url headers body config))
+    (body-request "POST" url headers (body-bytes body) config))
 
   (doc put-with-config "performs an HTTP PUT request with the given
 `RequestConfig`. Returns `(Result Response ClientError)`.
 See `RequestConfig` for timeout and redirect details.")
   (defn put-with-config [url headers body config]
-    (body-request-with-config "PUT" url headers body config))
+    (body-request "PUT" url headers (body-bytes body) config))
 
   (doc del-with-config "performs an HTTP DELETE request with the given
 `RequestConfig`. Returns `(Result Response ClientError)`.
@@ -1163,7 +1210,19 @@ See `RequestConfig` for timeout and redirect details.")
 Returns `(Result Response ClientError)`.
 See `RequestConfig` for timeout and redirect details.")
   (defn patch-with-config [url headers body config]
-    (body-request-with-config "PATCH" url headers body config))
+    (body-request "PATCH" url headers (body-bytes body) config))
+
+  (hidden multipart-request)
+  (private multipart-request)
+  (defn multipart-request [url headers parts config]
+    (let [boundary (Multipart.boundary-for parts)
+          ct-vals [(Multipart.content-type-header &boundary)]
+          hdrs (Map.put headers &@"Content-Type" &ct-vals)]
+      (body-request "POST"
+                    url
+                    hdrs
+                    (Multipart.encode-bytes parts &boundary)
+                    config)))
 
   (doc post-multipart "performs an HTTP POST request with a multipart/form-data
 body. Generates a boundary, encodes the parts, and sets the Content-Type
@@ -1178,37 +1237,21 @@ Returns `(Result Response ClientError)`.
                          \"text/plain\" \"file contents\")])
 ```")
   (defn post-multipart [url headers parts]
-    (let [boundary (Multipart.boundary-for parts)
-          body (Multipart.encode parts &boundary)
-          ct-vals [(Multipart.content-type-header &boundary)]
-          cl-vals [(Int.str (String.length &body))]
-          hdrs (Map.put
-            (Map.put headers &@"Content-Type" &ct-vals)
-            &@"Content-Length"
-            &cl-vals)]
-      (request "POST" url hdrs &body)))
+    (multipart-request url headers parts &(default-config)))
 
   (doc post-multipart-with-config "performs an HTTP POST request with a
 multipart/form-data body using the given `RequestConfig`.
 Returns `(Result Response ClientError)`.
 See `RequestConfig` for timeout and redirect details.")
   (defn post-multipart-with-config [url headers parts config]
-    (let [boundary (Multipart.boundary-for parts)
-          body (Multipart.encode parts &boundary)
-          ct-vals [(Multipart.content-type-header &boundary)]
-          cl-vals [(Int.str (String.length &body))]
-          hdrs (Map.put
-            (Map.put headers &@"Content-Type" &ct-vals)
-            &@"Content-Length"
-            &cl-vals)]
-      (request-with-config "POST" url hdrs &body config)))
+    (multipart-request url headers parts config))
 
   (hidden request-stream-with-jar-)
   (private request-stream-with-jar-)
   (defn request-stream-with-jar- [verb url headers body config jar]
     (let-do [cur-verb @verb
              cur-url @url
-             cur-body @body
+             cur-body body
              cur-headers headers
              max-redir @(RequestConfig.max-redirects config)
              remaining max-redir
@@ -1264,7 +1307,7 @@ See `RequestConfig` for timeout and redirect details.")
                                   (let-do [new-verb (redirect-verb code
                                                                    &cur-verb)]
                                     (when-do (/= &new-verb &cur-verb)
-                                      (set! cur-body @"")
+                                      (set! cur-body [])
                                       (set! cur-headers
                                             (remove-content-headers &cur-headers)))
                                     (set! cur-verb new-verb))
@@ -1288,12 +1331,12 @@ response headers are stored in the jar. Returns a `ResponseStream`.
 Follows up to `default-max-redirects` redirects.")
   (defn request-stream-with-jar [verb url headers body jar]
     (let [cfg (RequestConfig.default)]
-      (request-stream-with-jar- verb url headers body &cfg jar)))
+      (request-stream-with-jar- verb url headers (body-bytes body) &cfg jar)))
 
   (doc request-stream-with-jar-and-config "sends an HTTP request using the
 given `CookieJar` and `RequestConfig`. Returns a `ResponseStream`.")
   (defn request-stream-with-jar-and-config [verb url headers body jar config]
-    (request-stream-with-jar- verb url headers body config jar))
+    (request-stream-with-jar- verb url headers (body-bytes body) config jar))
 
   (doc request-with-jar "sends an HTTP request using the given `CookieJar`.
 Matching cookies are sent automatically, and Set-Cookie response headers
@@ -1321,19 +1364,19 @@ Returns `(Result Response ClientError)`.")
   (hidden body-request-with-jar)
   (private body-request-with-jar)
   (defn body-request-with-jar [verb url headers body jar]
-    (let [cl-vals [(Int.str (String.length body))]
-          hdrs (Map.put headers &@"Content-Length" &cl-vals)]
-      (request-with-jar verb url hdrs body jar)))
+    (let [hdrs (with-length headers &body)
+          cfg (RequestConfig.default)]
+      (collect-response (request-stream-with-jar- verb url hdrs body &cfg jar))))
 
   (doc post-with-jar "performs an HTTP POST request using the given `CookieJar`.
 Returns `(Result Response ClientError)`.")
   (defn post-with-jar [url headers body jar]
-    (body-request-with-jar "POST" url headers body jar))
+    (body-request-with-jar "POST" url headers (body-bytes body) jar))
 
   (doc put-with-jar "performs an HTTP PUT request using the given `CookieJar`.
 Returns `(Result Response ClientError)`.")
   (defn put-with-jar [url headers body jar]
-    (body-request-with-jar "PUT" url headers body jar))
+    (body-request-with-jar "PUT" url headers (body-bytes body) jar))
 
   (doc del-with-jar
     "performs an HTTP DELETE request using the given `CookieJar`.
@@ -1345,4 +1388,4 @@ Returns `(Result Response ClientError)`.")
     "performs an HTTP PATCH request using the given `CookieJar`.
 Returns `(Result Response ClientError)`.")
   (defn patch-with-jar [url headers body jar]
-    (body-request-with-jar "PATCH" url headers body jar)))
+    (body-request-with-jar "PATCH" url headers (body-bytes body) jar)))

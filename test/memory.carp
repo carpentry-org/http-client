@@ -50,6 +50,30 @@
       (do (ignore (Client.drain-bytes &s)) (ResponseStream.close s))
     (Result.Error _) ()))
 
+(defn some-bytes [] (Array.replicate 12 &0b))
+
+(defn post-bytes []
+  (ignore (Client.post "http://127.0.0.1:8791/echo" (no-headers) &(some-bytes))))
+
+(defn post-large []
+  (let [bytes (Array.replicate 70000 &0b)]
+    (ignore (Client.post "http://127.0.0.1:8791/echo" (no-headers) &bytes))))
+
+(defn redirect-bytes [status-code]
+  (let [url (fmt
+          "http://127.0.0.1:8791/redirect-to?url=/echo&status_code=%d"
+          status-code)]
+    (ignore (Client.post &url (no-headers) &(some-bytes)))))
+
+(defn kept-by-redirect [] (redirect-bytes 307))
+
+(defn dropped-by-redirect [] (redirect-bytes 303))
+
+(defn encode-bytes []
+  (let [parts [(Multipart.text-part "n" "Carp")
+               (Multipart.file-part "f" "f.png" "image/png" &(some-bytes))]]
+    (ignore (Multipart.encode-bytes &parts "b"))))
+
 (defn nul-body []
   (ignore (Client.get "http://127.0.0.1:8791/binary/png/length")))
 
@@ -70,5 +94,13 @@
   (assert-equal test 0l (leaked poll-and-close) "a polled and closed stream")
   (assert-equal test 0l (leaked drain-binary) "a body read with drain-bytes")
   (assert-equal test 0l (leaked nul-body) "a NUL in a String body")
+  (assert-equal test 0l (leaked post-bytes) "a small binary body")
+  (assert-equal test 0l (leaked post-large) "a large binary body")
+  (assert-equal test 0l (leaked kept-by-redirect) "a binary body kept by a 307")
+  (assert-equal test
+    0l
+    (leaked dropped-by-redirect)
+    "a binary body dropped by a 303")
+  (assert-equal test 0l (leaked encode-bytes) "a binary multipart body")
   (assert-equal test 0l (leaked nul-head) "a NUL in the response head")
   (assert-equal test 0l (leaked with-jar) "a request through a cookie jar"))
