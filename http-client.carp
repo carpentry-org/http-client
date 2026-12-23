@@ -19,6 +19,33 @@
 (hidden drop-bytes)
 (defn drop-bytes [s n] (String.byte-slice s n (String.length s)))
 
+; the bytes `from` to `to` of `b` as a String, which ends early at a NUL;
+; `from-bytes` copies all of `b`, so a short range is cut out first
+(hidden bytes-text)
+(defn bytes-text [b from to]
+  (cond
+    (= (- to from) (Array.length b)) (String.from-bytes b)
+    (< (- to from) 8) (String.from-bytes &(Array.slice b from to))
+    (String.byte-slice &(String.from-bytes b) from to)))
+
+(hidden crlf-at?)
+(defn crlf-at? [b i]
+  (and (< (Int.inc i) (Array.length b))
+       (and (= @(Array.unsafe-nth b i) 13b)
+            (= @(Array.unsafe-nth b (Int.inc i)) 10b))))
+
+; the position of the first CRLF in `b` from `start` on, or -1
+(hidden find-crlf)
+(defn find-crlf [b start]
+  (let-do [result -1
+           last (Int.dec (Array.length b))]
+    (for [i start last]
+      (when-do (and (= @(Array.unsafe-nth b i) 13b)
+                    (= @(Array.unsafe-nth b (Int.inc i)) 10b))
+        (set! result i)
+        (break)))
+    result))
+
 ; schemes are case-insensitive (RFC 3986 §3.1)
 (hidden uri-scheme)
 (defn uri-scheme [uri]
@@ -51,6 +78,14 @@ the HTTP client to dispatch send/read over either transport.")
          (match-ref conn
            (Connection.Plain s) (TcpStream.read s)
            (Connection.Secure s) (TlsStream.read s))))
+
+  (doc read-append "reads from the connection onto the end of a byte buffer.
+Returns `(Result Int String)`, the number of bytes read or 0 at the end.")
+  (defn read-append [conn buf]
+    (the (Result Int String)
+         (match-ref conn
+           (Connection.Plain s) (TcpStream.read-append s buf)
+           (Connection.Secure s) (TlsStream.read-append s buf))))
 
   (doc close "closes the connection, consuming it.")
   (defn close [conn]
@@ -106,7 +141,8 @@ are independent: a `Receive` failure is worth retrying and has been delivered.
 - `Tls`: the TLS handshake failed, certificate verification included
 - `Send`: the request could not be written to the connection
 - `Receive`: reading the response failed, or it ended early
-- `Parse`: the response arrived but is not well-formed HTTP
+- `Parse`: the response arrived but is not well-formed HTTP, or its body has a
+  NUL byte and was asked for as a `String`
 - `Redirect`: the redirect chain could not be followed")
 (deftype ClientError
   (Uri [String])
@@ -183,7 +219,8 @@ from the streams library.
 
 `poll` returns `Nothing` both at the end of a well-formed body and when the
 framing or the transport failed part-way through it; `error` tells the two
-apart.
+apart. `poll-bytes` hands out bytes instead of a `String`, for a body that is
+not text.
 
 ```
 (match (Client.request-stream \"POST\" url headers body)
@@ -200,7 +237,7 @@ apart.
 ```")
 (deftype ResponseStream
   [conn Connection
-   buf String
+   buf (Array Byte)
    pos Int
    error (Maybe ClientError)
    chunked Bool
@@ -262,12 +299,6 @@ apart.
         (parse-hex &(String.byte-slice line 0 digits))
         (Maybe.Nothing))))
 
-  (hidden crlf-at?)
-  (private crlf-at?)
-  (defn crlf-at? [s i]
-    (and (= (String.char-at s i) \return)
-         (= (String.char-at s (Int.inc i)) \newline)))
-
   (hidden fail!)
   (private fail!)
   (defn fail! [s e] (do (set-error! s (Maybe.Just e)) (set-done! s true)))
@@ -283,41 +314,33 @@ apart.
   (private fail-parse!)
   (defn fail-parse! [s msg] (fail! s (ClientError.Parse msg)))
 
-  (hidden unconsumed)
-  (private unconsumed)
-  (defn unconsumed [s]
-    (String.byte-slice (buf s) @(pos s) (String.length (buf s))))
-
   (hidden fill!)
   (private fill!)
-  ; appends one read to the unconsumed tail; false at EOF or on a transport error
+  ; drops what has been consumed and appends one read
   (defn fill! [s]
-    (match (Connection.read (conn s))
-      (Result.Error e) (do (fail-receive! s (fmt "read error: %s" &e)) false)
-      (Result.Success chunk)
-        (if (String.empty? &chunk)
-          false
-          (let-do [grown (String.append &(unconsumed s) &chunk)]
-            (set-buf! s grown)
-            (set-pos! s 0)
-            true))))
+    (do
+      (if (= @(pos s) (Array.length (buf s)))
+        (TcpStream.clear-buf (buf s))
+        (when (> @(pos s) 0) (set-buf! s (Array.suffix (buf s) @(pos s)))))
+      (set-pos! s 0)
+      (Connection.read-append (conn s) (buf s))))
 
   (hidden fill-or-fail!)
   (private fill-or-fail!)
   ; false once the body has ended, failing it with `why` unless a read failed
   (defn fill-or-fail! [s why]
-    (or (fill! s)
-        (do (when (Maybe.nothing? (error s)) (fail-parse! s @why)) false)))
+    (match (fill! s)
+      (Result.Error e) (do (fail-receive! s (fmt "read error: %s" &e)) false)
+      (Result.Success n) (if (> n 0) true (do (fail-parse! s @why) false))))
 
   (hidden skip-trailers!)
   (private skip-trailers!)
   ; consumes as much of the trailer section as is already buffered
   (defn skip-trailers! [s]
-    (let-do [len (String.length (buf s))
-             p @(pos s)
+    (let-do [p @(pos s)
              scanning true]
       (while scanning
-        (let [eol (String.find-crlf (buf s) p len)]
+        (let [eol (find-crlf (buf s) p)]
           (if (= eol -1)
             (set! scanning false)
             (do (when (= eol p) (set! scanning false)) (set! p (+ eol 2))))))
@@ -325,14 +348,17 @@ apart.
 
   (hidden take!)
   (private take!)
-  ; drops whatever lies past the declared length
-  (defn take! [s chunk]
-    (match @(remaining s)
-      (Maybe.Nothing) chunk
-      (Maybe.Just left)
-        (let-do [n (min left (Long.from-int (String.length &chunk)))]
-          (set-remaining! s (Maybe.Just (- left n)))
-          (String.byte-slice &chunk 0 (Long.to-int n)))))
+  ; consumes what is buffered, up to the declared length
+  (defn take! [s]
+    (let-do [n (- (Array.length (buf s)) @(pos s))]
+      (match @(remaining s)
+        (Maybe.Nothing) ()
+        (Maybe.Just left)
+          (do
+            (set! n (Long.to-int (min left (Long.from-int n))))
+            (set-remaining! s (Maybe.Just (- left (Long.from-int n))))))
+      (set-pos! s (+ @(pos s) n))
+      n))
 
   (hidden truncated?)
   (private truncated?)
@@ -345,76 +371,67 @@ apart.
   (hidden end-raw!)
   (private end-raw!)
   (defn end-raw! [s why]
-    (do
-      (if (truncated? s) (fail-receive! s why) (set-done! s true))
-      (Maybe.Nothing)))
+    (do (if (truncated? s) (fail-receive! s why) (set-done! s true)) 0))
 
-  (hidden poll-raw)
-  (private poll-raw)
-  (defn poll-raw [s]
+  (hidden next-raw!)
+  (private next-raw!)
+  (defn next-raw! [s]
     (cond
-      (= (remaining s) &(Maybe.Just 0l)) (do (set-done! s true) (Maybe.Nothing))
-      (> (String.length (buf s)) @(pos s))
-        (let-do [leftover (unconsumed s)]
-          (set-pos! s (String.length (buf s)))
-          (Maybe.Just (take! s leftover)))
-      (match (Connection.read (conn s))
-        (Result.Success chunk)
-          (if (String.empty? &chunk)
+      (= (remaining s) &(Maybe.Just 0l)) (do (set-done! s true) 0)
+      (> (Array.length (buf s)) @(pos s)) (take! s)
+      (match (fill! s)
+        (Result.Success n)
+          (if (> n 0)
+            (take! s)
             (end-raw! s
-                      @"truncated body: the connection closed before Content-Length bytes arrived")
-            (Maybe.Just (take! s chunk)))
+                      @"truncated body: the connection closed before Content-Length bytes arrived"))
         (Result.Error e) (end-raw! s (fmt "read error: %s" &e)))))
 
-  (hidden poll-chunked)
-  (private poll-chunked)
+  (hidden next-chunked!)
+  (private next-chunked!)
   ; chunk-left: -1 before a size line, 0 before a chunk's CRLF, else bytes owed
-  (defn poll-chunked [s]
-    (let-do [result (Maybe.Nothing)
-             running true
-             len (String.length (buf s))]
+  (defn next-chunked! [s]
+    (let-do [n 0
+             running true]
       (while running
-        (let [p @(pos s)
+        (let [b (buf s)
+              p @(pos s)
+              have (- (Array.length b) p)
               left @(chunk-left s)]
           (cond
             (> left 0)
-              (if (< p len)
-                (let-do [n (min left (- len p))]
-                  (set! result
-                        (Maybe.Just (String.byte-slice (buf s) p (+ p n))))
+              (if (> have 0)
+                (do
+                  (set! n (min left have))
                   (set-pos! s (+ p n))
                   (set-chunk-left! s (- left n))
                   (set! running false))
-                (do
+                (set! running
+                      (fill-or-fail! s
+                                     "malformed chunked body: truncated chunk data")))
+            (= left 0)
+              (cond
+                (< have 2)
                   (set! running
                         (fill-or-fail! s
                                        "malformed chunked body: truncated chunk data"))
-                  (set! len (String.length (buf s)))))
-            (= left 0)
-              (cond
-                (< (- len p) 2)
-                  (do
-                    (set! running
-                          (fill-or-fail! s
-                                         "malformed chunked body: truncated chunk data"))
-                    (set! len (String.length (buf s))))
-                (crlf-at? (buf s) p)
-                  (do (set-pos! s (+ p 2)) (set-chunk-left! s -1))
+                (crlf-at? b p) (do (set-pos! s (+ p 2)) (set-chunk-left! s -1))
                 (do
                   (fail-parse! s
                                @"malformed chunked body: chunk data missing CRLF")
                   (set! running false)))
-            (let [eol (String.find-crlf (buf s) p len)]
+            (let [eol (find-crlf b p)]
               (if (= eol -1)
-                (do
-                  (set! running
-                        (fill-or-fail! s
-                                       (if (< p len)
-                                         "malformed chunked body: unterminated chunk size line"
-                                         "malformed chunked body: missing terminating zero-size chunk")))
-                  (set! len (String.length (buf s))))
-                (let [line &(String.byte-slice (buf s) p eol)]
-                  (match (parse-size-line line)
+                (set! running
+                      (fill-or-fail! s
+                                     (if (> have 0)
+                                       "malformed chunked body: unterminated chunk size line"
+                                       "malformed chunked body: missing terminating zero-size chunk")))
+                (let [line &(bytes-text b p eol)]
+                  ; a line with a NUL is cut short there, and so not a size
+                  (match (if (= (String.length line) (- eol p))
+                      (parse-size-line line)
+                      (Maybe.Nothing))
                     (Maybe.Nothing)
                       (do
                         (fail-parse! s
@@ -431,16 +448,44 @@ apart.
                             (set-done! s true)
                             (set! running false))
                           (set-chunk-left! s size))))))))))
-      result))
+      n))
+
+  (hidden next!)
+  (private next!)
+  ; the length of the next piece, which then ends at `pos`, or 0 at the end
+  (defn next! [s]
+    (cond @(done s) 0 @(chunked s) (next-chunked! s) (next-raw! s)))
 
   (doc poll "returns the next chunk of decoded body data, or `Nothing` when the
 response is complete.
 
 `Nothing` is also returned when the framing or the transport failed, so a caller
-that cares about a truncated body must check `error` afterwards.")
+that cares about a truncated body must check `error` afterwards.
+
+A `String` can't hold a NUL byte, so a chunk with one ends the stream with a
+`ClientError.Parse`. Read such a body with `poll-bytes`.")
   (defn poll [s]
-    (cond @(done s) (Maybe.Nothing) @(chunked s) (poll-chunked s) (poll-raw s)))
+    (let [n (next! s)]
+      (if (= n 0)
+        (Maybe.Nothing)
+        (let [end @(pos s)
+              piece (bytes-text (buf s) (- end n) end)]
+          (if (= (String.length &piece) n)
+            (Maybe.Just piece)
+            (do
+              (fail-parse! s
+                           @"the body has a NUL byte, which a String can't hold: read it with ResponseStream.poll-bytes or Client.drain-bytes")
+              (Maybe.Nothing)))))))
   (implements poll ResponseStream.poll)
+
+  (doc poll-bytes "returns the next chunk of decoded body data like `poll`, as
+`(Maybe (Array Byte))`, so the body need not be text.")
+  (defn poll-bytes [s]
+    (let [n (next! s)]
+      (cond
+        (= n 0) (Maybe.Nothing)
+        (= n (Array.length (buf s))) (Maybe.Just @(buf s))
+        (Maybe.Just (Array.slice (buf s) (- @(pos s) n) @(pos s))))))
 
   (doc close "closes the underlying connection.")
   (defn close [s] (Connection.close! (conn &s)))
@@ -559,43 +604,47 @@ that cares about a truncated body must check `error` afterwards.")
                         (Connection.close conn)
                         (Result.Error (ClientError.Send e))))))))))
 
+  (hidden head-end)
+  (private head-end)
+  ; the position after the first blank line in `b` from `start` on, or -1
+  (defn head-end [b start]
+    (let-do [i (find-crlf b start)]
+      (while (and (/= i -1) (not (crlf-at? b (+ i 2))))
+        (set! i (find-crlf b (+ i 2))))
+      (if (= i -1) -1 (+ i 4))))
+
   (hidden read-head)
   (private read-head)
-  ; reads only if `pending` does not already hold a whole head
+  ; `pending` is what has been read and where the head starts in it; reads only
+  ; if that does not already hold a whole head
   (defn read-head [conn pending]
-    (let-do [sb (StringBuf.create)
-             found (String.contains-string? pending "\r\n\r\n")
+    (let-do [buf @(Pair.a pending)
+             start @(Pair.b pending)
+             end (head-end &buf start)
+             reading (= end -1)
              read-error (the (Maybe String) (Maybe.Nothing))]
-      (StringBuf.append-str &sb pending)
-      (while (not found)
-        (match (Connection.read conn)
-          (Result.Success chunk)
-            (if (= (String.length &chunk) 0)
-              (set! found true)
+      (while reading
+        (let [seen (Array.length &buf)]
+          (match (Connection.read-append conn &buf)
+            (Result.Success n)
               (do
-                (StringBuf.append-str &sb &chunk)
-                (let [acc (StringBuf.str &sb)]
-                  (when (String.contains-string? &acc "\r\n\r\n")
-                    (set! found true)))))
-          (Result.Error e)
-            (do (set! read-error (Maybe.Just e)) (set! found true))))
-      (let [acc (StringBuf.into-string sb)]
-        (let [split-pos (String.index-of-string &acc "\r\n\r\n")]
-          (if (< split-pos 0)
-            (Result.Error
-              (ClientError.Receive
-                (match read-error
-                  (Maybe.Just e) (fmt "read error: %s" &e)
-                  (Maybe.Nothing) @"incomplete HTTP headers")))
-            (let [header-end (+ split-pos 4)
-                  header-text (String.byte-slice &acc 0 header-end)
-                  body-start (String.byte-slice &acc
-                                                header-end
-                                                (String.length &acc))]
-              (match (Response.parse &header-text)
-                (Result.Error e) (Result.Error (ClientError.Parse e))
-                (Result.Success resp)
-                  (Result.Success (Pair.init resp body-start)))))))))
+                (set! end (head-end &buf (max start (- seen 3))))
+                (set! reading (and (> n 0) (= end -1))))
+            (Result.Error e)
+              (do (set! read-error (Maybe.Just e)) (set! reading false)))))
+      (if (= end -1)
+        (Result.Error
+          (ClientError.Receive
+            (match read-error
+              (Maybe.Just e) (fmt "read error: %s" &e)
+              (Maybe.Nothing) @"incomplete HTTP headers")))
+        (let [text (bytes-text &buf start end)]
+          (if (< (String.length &text) (- end start))
+            (Result.Error (ClientError.Parse @"NUL byte in the response head"))
+            (match (Response.parse &text)
+              (Result.Error e) (Result.Error (ClientError.Parse e))
+              (Result.Success resp)
+                (Result.Success (Pair.init resp (Pair.init buf end)))))))))
 
   (hidden max-interim)
   (private max-interim)
@@ -609,11 +658,11 @@ that cares about a truncated body must check `error` afterwards.")
   (hidden read-headers)
   (private read-headers)
   (defn read-headers [conn]
-    (let-do [pending @""
+    (let-do [pending (Pair.init (the (Array Byte) []) 0)
              skipped 0
              running true
              result (the
-               (Result (Pair Response String) ClientError)
+               (Result (Pair Response (Pair (Array Byte) Int)) ClientError)
                (Result.Error (ClientError.Receive @"")))]
       (while running
         (match (read-head conn &pending)
@@ -741,12 +790,12 @@ to follow. Used by `request`, `request-stream`, and convenience methods.")
                                 (not (bodyless? verb code)))]
             (Result.Success
               (ResponseStream.init conn
-                                   leftover
-                                   0
+                                   @(Pair.a &leftover)
+                                   @(Pair.b &leftover)
                                    (Maybe.Nothing)
                                    is-chunked
                                    -1
-                                   false
+                                   (and (bodyless? verb code) (/= code 101))
                                    left
                                    code
                                    resp))))))
@@ -944,7 +993,8 @@ fully decoded body.
 
 Returns the framing or transport error that ended the stream if there was one,
 so a `Success` means the body arrived whole. Does not close the stream; the
-caller still owns it.
+caller still owns it. A body with a NUL byte is a `ClientError.Parse`, since a
+`String` can't hold one; read it with `drain-bytes`.
 
 Useful when driving `request-stream` directly: inspect the status code and the
 headers first, then either drain the body or hand the stream on.
@@ -968,6 +1018,19 @@ headers first, then either drain the body or hand the stream on.
         (match @(ResponseStream.error s)
           (Maybe.Just e) (Result.Error e)
           (Maybe.Nothing) (Result.Success body)))))
+
+  (doc drain-bytes "reads a `ResponseStream` to completion like `drain-stream`,
+as `(Result (Array Byte) ClientError)`, so the body need not be text.")
+  (defn drain-bytes [s]
+    (let-do [pieces []
+             done false]
+      (while (not done)
+        (match (ResponseStream.poll-bytes s)
+          (Maybe.Nothing) (set! done true)
+          (Maybe.Just piece) (Array.push-back! &pieces piece)))
+      (match @(ResponseStream.error s)
+        (Maybe.Just e) (Result.Error e)
+        (Maybe.Nothing) (Result.Success (Array.concat &pieces)))))
 
   (hidden collect-response)
   (private collect-response)

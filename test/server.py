@@ -14,6 +14,17 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
+# bodies for /binary/<name>/<framing>; "png" is a signature and an IHDR chunk
+BINARY = {
+    "png": bytes.fromhex(
+        "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de"
+    ),
+    "lead": b"\0abc",
+    "trail": b"abc\0",
+    "every": bytes(range(256)) * 48,
+    "empty": b"",
+}
+
 INDEX_HTML = "<!doctype html>\n<html><head><title>test</title></head><body>ok</body></html>\n"
 
 
@@ -321,6 +332,33 @@ class Handler(BaseHTTPRequestHandler):
             return self._framed(
                 b"Content-Length: 18446744073709551621\r\n", b"hello"
             )
+        # /binary/<name>/<framing>: head and body in one write; `extra` sends more
+        # than Content-Length says and `short` less
+        if path.startswith("/binary/"):
+            name, framing = path.split("/")[2:]
+            body = BINARY[name]
+            if framing == "chunked":
+                parts = [body[i : i + 7] for i in range(0, len(body), 7)]
+                framed = b"".join(b"%x\r\n%s\r\n" % (len(p), p) for p in parts)
+                fields, sent = b"Transfer-Encoding: chunked\r\n", framed + b"0\r\n\r\n"
+            elif framing == "close":
+                fields, sent = b"", body
+            else:
+                declared = len(body) + (1 if framing == "short" else 0)
+                fields = b"Content-Length: %d\r\n" % declared
+                sent = body + (b"\0extra" if framing == "extra" else b"")
+            self.wfile.write(
+                b"HTTP/1.1 200 OK\r\n" + fields + b"Connection: close\r\n\r\n" + sent
+            )
+            return
+        # a text chunk, then one with a NUL
+        if path == "/chunked-late-nul":
+            return self._chunked_raw(b"3\r\nabc\r\n2\r\n\0d\r\n0\r\n\r\n")
+
+        if path == "/chunked-nul-size":
+            return self._chunked_raw(b"5\0junk\r\nhello\r\n0\r\n\r\n")
+        if path == "/chunked-lone-cr":
+            return self._chunked_raw(b"5\r\nhello\rX0\r\n\r\n")
         if path == "/chunked-bad-length":
             return self._framed(
                 b"Transfer-Encoding: chunked\r\nContent-Length: abc\r\n",
@@ -419,6 +457,11 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/interim-close":
             return self._sends(cont)
+        if path == "/switching-data":
+            return self._sends(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: example\r\n"
+                b"Connection: Upgrade\r\n\r\nraw"
+            )
         if path == "/switching":
             return self._sends(
                 b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: example\r\n"
@@ -437,6 +480,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._sends(
                 partial, b"Content-Length: 2\r\nConnection: close\r\n\r\nok"
             )
+
+        # /head-cut/<n>: the second write starts n bytes into the blank line
+        if path.startswith("/head-cut/"):
+            n = int(path.rsplit("/", 1)[1])
+            head = partial + b"Content-Length: 2\r\nConnection: close\r\n\r\n"
+            cut = len(head) - 4 + n
+            return self._sends(head[:cut], head[cut:] + b"ok")
+        if path == "/head-nul":
+            self.wfile.write(partial + b"X-A: a\0b\r\nContent-Length: 2\r\n\r\nok")
+            return
 
         return self._send(404, "not found")
 

@@ -100,6 +100,26 @@ larger than 9223372036854775807 fails the request with `ClientError.Parse`.
 HEAD, 1xx, 204 and 304 responses carry no body, so their `Content-Length` is
 not checked. Any `Transfer-Encoding` overrides `Content-Length`.
 
+#### Binary bodies
+
+A `String` can't hold a NUL byte, so `Client.get` and everything else that
+returns the body as a `String` fails with `ClientError.Parse` on an image or an
+archive. Read those as an `(Array Byte)`, with `Client.drain-bytes` or piece by
+piece with `ResponseStream.poll-bytes`:
+
+```clojure
+(match (Client.request-stream "GET" "https://example.com/logo.png" {} "")
+  (Result.Success stream)
+    (do
+      (if (= @(ResponseStream.status-code &stream) 200)
+        (match (Client.drain-bytes &stream)
+          (Result.Success bytes) (println* (Array.length &bytes))
+          (Result.Error e) (IO.errorln &(ClientError.str &e)))
+        (IO.errorln "no logo"))
+      (ResponseStream.close stream))
+  (Result.Error e) (IO.errorln &(ClientError.str &e)))
+```
+
 ### Cookie jar
 
 Use a `CookieJar` to store cookies from responses and replay them on
@@ -260,6 +280,9 @@ transport dispatch, but exposed in case you want lower-level control.
 | Function | Purpose |
 |----------|---------|
 | `ResponseStream.poll stream` | Returns `(Maybe String)` — next decoded chunk, or `Nothing` when done |
+| `ResponseStream.poll-bytes stream` | The same as `(Maybe (Array Byte))`, for a body that is not text |
+| `Client.drain-stream stream` | Returns `(Result String ClientError)` — the whole body |
+| `Client.drain-bytes stream` | The same as `(Result (Array Byte) ClientError)`, for a body that is not text |
 | `ResponseStream.close stream` | Close the underlying connection |
 | `ResponseStream.status-code stream` | The HTTP status code from the response headers |
 
