@@ -957,6 +957,11 @@
     "a 101 Switching Protocols is a final response")
 
   (assert-equal test
+    "101 [raw]"
+    &(status-and-body (Client.get "http://127.0.0.1:8791/switching-data"))
+    "what follows a 101 is still readable")
+
+  (assert-equal test
     "200 [payload]"
     &(status-and-body
       (Client.post "http://127.0.0.1:8791/post"
@@ -1250,6 +1255,22 @@
     "parse"
     &(error-kind (Client.get "http://127.0.0.1:8791/head-nul"))
     "a NUL in the response head is a Parse error")
+
+  (assert-equal test
+    "malformed chunked body: invalid chunk size '5'"
+    &(status-and-body (Client.get "http://127.0.0.1:8791/chunked-nul-size"))
+    "a chunk size line with a NUL is an error")
+
+  (assert-equal test
+    "malformed chunked body: chunk data missing CRLF"
+    &(status-and-body (Client.get "http://127.0.0.1:8791/chunked-lone-cr"))
+    "a CR without its LF does not end a chunk")
+
+  ; the server sends this body for a HEAD request too
+  (assert-equal test
+    "200 []"
+    &(head-status-and-body "http://127.0.0.1:8791/binary/png/length")
+    "a body sent with a HEAD response is not read")
 
   (assert-equal test
     "200 [ok]"

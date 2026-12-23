@@ -355,6 +355,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/chunked-late-nul":
             return self._chunked_raw(b"3\r\nabc\r\n2\r\n\0d\r\n0\r\n\r\n")
 
+        if path == "/chunked-nul-size":
+            return self._chunked_raw(b"5\0junk\r\nhello\r\n0\r\n\r\n")
+        if path == "/chunked-lone-cr":
+            return self._chunked_raw(b"5\r\nhello\rX0\r\n\r\n")
         if path == "/chunked-bad-length":
             return self._framed(
                 b"Transfer-Encoding: chunked\r\nContent-Length: abc\r\n",
@@ -453,6 +457,11 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/interim-close":
             return self._sends(cont)
+        if path == "/switching-data":
+            return self._sends(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: example\r\n"
+                b"Connection: Upgrade\r\n\r\nraw"
+            )
         if path == "/switching":
             return self._sends(
                 b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: example\r\n"

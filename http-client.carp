@@ -428,7 +428,10 @@ not text.
                                        "malformed chunked body: unterminated chunk size line"
                                        "malformed chunked body: missing terminating zero-size chunk")))
                 (let [line &(bytes-text b p eol)]
-                  (match (parse-size-line line)
+                  ; a line with a NUL is cut short there, and so not a size
+                  (match (if (= (String.length line) (- eol p))
+                      (parse-size-line line)
+                      (Maybe.Nothing))
                     (Maybe.Nothing)
                       (do
                         (fail-parse! s
@@ -792,7 +795,7 @@ to follow. Used by `request`, `request-stream`, and convenience methods.")
                                    (Maybe.Nothing)
                                    is-chunked
                                    -1
-                                   false
+                                   (and (bodyless? verb code) (/= code 101))
                                    left
                                    code
                                    resp))))))
