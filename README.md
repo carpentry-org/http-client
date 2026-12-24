@@ -209,7 +209,7 @@ those characters are emitted unchanged.
 | Function | Purpose |
 |----------|---------|
 | `Client.get url` | HTTP GET |
-| `Client.post url headers body` | HTTP POST (auto-sets Content-Length) |
+| `Client.post url headers body` | HTTP POST |
 | `Client.put url headers body` | HTTP PUT |
 | `Client.del url` | HTTP DELETE |
 | `Client.head url` | HTTP HEAD |
@@ -240,7 +240,7 @@ those characters are emitted unchanged.
 | `Client.request-stream-with-jar-and-config verb url headers body jar config` | Streaming with jar and config |
 
 All return `(Result Response ClientError)` (or `(Result ResponseStream ClientError)` for the streaming variants).
-A `body` is a `String` or an `(Array Byte)`.
+A `body` is a `String` or an `(Array Byte)`. Its length is sent as `Content-Length`, in place of one you set yourself, unless you set `Transfer-Encoding` and send a body that is already in that coding.
 
 `ClientError` says what failed and at which stage: `Uri`, `Dns`, `Connect`, `Tls`, `Send`, `Receive`, `Parse` or `Redirect`. `ClientError.str` renders one for a human; `ClientError.retryable?` says whether another attempt could succeed, and `ClientError.delivered?` says whether the server already received the request, so a retry would repeat work it has already done.
 
@@ -252,6 +252,8 @@ A `body` is a `String` or an `(Array Byte)`.
       (retry)
       (IO.errorln &(ClientError.str &e))))
 ```
+
+A server can refuse a body before it has read all of it, with a `413` for example. Over http that answer is a `Success` like any other, so look at the status code; over https the call can still end in a `Send` error.
 
 All methods follow HTTP redirects automatically (up to `Client.default-max-redirects`,
 which is 10). For 301/302/303 responses a GET or HEAD keeps its method; any other

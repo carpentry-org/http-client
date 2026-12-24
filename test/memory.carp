@@ -83,6 +83,40 @@
   (let [jar (CookieJar.create)]
     (ignore (Client.get-with-jar "http://127.0.0.1:8791/cookies/set/a/1" &jar))))
 
+(defn own-framing []
+  (ignore
+    (Client.post "http://127.0.0.1:8791/fields"
+                 {@"transfer-encoding" [@"chunked"]}
+                 "0\r\n\r\n")))
+
+(defn replaced-fields []
+  (ignore
+    (Client.post "http://127.0.0.1:8791/fields"
+                 {@"host" [@"elsewhere"]
+                  @"content-length" [@"9"]}
+                 "x")))
+
+(defn post-huge [url]
+  (let [bytes (Array.replicate 5000000 &0b)]
+    (ignore (Client.post url (no-headers) &bytes))))
+
+(defn answered-early [] (post-huge "http://127.0.0.1:8791/refuse"))
+
+(defn unanswered [] (post-huge "http://127.0.0.1:8791/refuse-silent"))
+
+(defn half-answered [] (post-huge "http://127.0.0.1:8791/refuse-cut"))
+
+(defn too-many-with-jar []
+  (let [jar (CookieJar.create)
+        cfg (RequestConfig.init 0 0 1)]
+    (ignore
+      (Client.request-with-jar-and-config "POST"
+                                          "http://127.0.0.1:8791/redirect/2"
+                                          (no-headers)
+                                          "x"
+                                          &jar
+                                          &cfg))))
+
 (deftest test
   (assert-equal test 0l (leaked get-length) "a Content-Length response")
   (assert-equal test 0l (leaked get-chunked) "a chunked response after a 103")
@@ -103,4 +137,16 @@
     "a binary body dropped by a 303")
   (assert-equal test 0l (leaked encode-bytes) "a binary multipart body")
   (assert-equal test 0l (leaked nul-head) "a NUL in the response head")
-  (assert-equal test 0l (leaked with-jar) "a request through a cookie jar"))
+  (assert-equal test 0l (leaked with-jar) "a request through a cookie jar")
+  (assert-equal test
+    0l
+    (leaked too-many-with-jar)
+    "too many redirects through a cookie jar")
+  (assert-equal test 0l (leaked own-framing) "a Transfer-Encoding by the caller")
+  (assert-equal test 0l (leaked replaced-fields) "fields that are replaced")
+  (assert-equal test
+    0l
+    (leaked answered-early)
+    "an answer before the body is out")
+  (assert-equal test 0l (leaked unanswered) "a close before the body is out")
+  (assert-equal test 0l (leaked half-answered) "a close inside an early answer"))

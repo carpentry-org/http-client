@@ -173,6 +173,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(
                 200, f"{self.command} {size} {digest} {body[:8].hex() or '-'} {ctype}"
             )
+        # /fields: method, body as in /echo, then the fields that frame and route a
+        # request, with a `|` between repeated ones
+        if path == "/fields":
+            body, extra = self._sent()
+            fields = ("Content-Length", "Transfer-Encoding", "Host", "Connection")
+            values = ["|".join(self.headers.get_all(name, ["-"])) for name in fields]
+            return self._send(
+                200, " ".join([self.command, f"{len(body)}+{len(extra)}", *values])
+            )
         # /parts: a line per part of a multipart body, its header lines and its data
         if path == "/parts":
             delimiter = b"\r\n--" + self.headers.get_boundary().encode()
@@ -437,6 +446,15 @@ class Handler(BaseHTTPRequestHandler):
                 b"Content-Length: 17\r\nConnection: close\r\n\r\n"
                 b"payload too large"
             )
+
+        # answers from the head and closes, which resets a client that still sends
+        if path == "/refuse":
+            return self._send(413, "payload too large")
+        if path == "/refuse-cut":
+            self.wfile.write(b"HTTP/1.1 413 Payload Too Large\r\nContent-")
+        if path in ("/refuse-cut", "/refuse-silent"):
+            self.close_connection = True
+            return
 
         # /header-utf8 and /header-continuation: header values that are not
         # ASCII, written as raw bytes so the exact encoding reaches the client.
