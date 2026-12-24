@@ -520,14 +520,6 @@ A `String` can't hold a NUL byte, so a chunk with one ends the stream with a
   (doc close! "closes the underlying connection by reference.")
   (defn close! [s] (Connection.close! (conn s))))
 
-; one request of a redirect chain
-(hidden RequestHop)
-(deftype RequestHop
-  [verb String
-   url String
-   headers (Map String (Array String))
-   body (Array Byte)])
-
 (doc Client "is an HTTP client that supports both HTTP and HTTPS.
 
 Every function that takes a `body` takes a `String` or an `(Array Byte)`; only
@@ -942,6 +934,14 @@ to follow. Used by every function that takes neither a limit nor a
                 (Result.Success resolved) (URI.str &resolved))))))
 
   ; what describes a body besides its length, which `with-own-fields` settles
+  ; one request of a redirect chain
+  (hidden Hop)
+  (deftype Hop
+    [verb String
+     url String
+     headers (Map String (Array String))
+     body (Array Byte)])
+
   (hidden content-fields)
   (private content-fields)
   (defn content-fields []
@@ -984,46 +984,46 @@ to follow. Used by every function that takes neither a limit nor a
             (if (String.empty? &trimmed)
               (Result.Error
                 (ClientError.Redirect @"redirect with empty Location header"))
-              (let [url (resolve-location (RequestHop.url hop) &trimmed)
-                    verb (redirect-verb @(Response.code resp)
-                                        (RequestHop.verb hop))
-                    headers (if (cross-origin? (RequestHop.url hop) &url)
-                      (without-fields (RequestHop.headers hop)
+              (let [url (resolve-location (Hop.url hop) &trimmed)
+                    verb (redirect-verb @(Response.code resp) (Hop.verb hop))
+                    headers (if (cross-origin? (Hop.url hop) &url)
+                      (without-fields (Hop.headers hop)
                                       &[@"authorization"
                                         @"cookie"
                                         @"proxy-authorization"])
-                      @(RequestHop.headers hop))]
+                      @(Hop.headers hop))]
                 (Result.Success
-                  (if (= &verb (RequestHop.verb hop))
-                    (RequestHop.init verb url headers @(RequestHop.body hop))
-                    (RequestHop.init verb
-                                     url
-                                     (without-fields &headers &(content-fields))
-                                     [])))))))))
+                  ; boxed, as the C code defines `Hop` after the `Result`
+                  (Box.init
+                    (if (= &verb (Hop.verb hop))
+                      (Hop.init verb url headers @(Hop.body hop))
+                      (Hop.init verb
+                                url
+                                (without-fields &headers &(content-fields))
+                                []))))))))))
 
   (hidden follow)
   (private follow)
   ; `prepare` makes the headers of each request, `observe` gets every answer
   (defn follow [verb url headers body config prepare observe]
-    (let-do [hop (RequestHop.init @verb @url headers body)
+    (let-do [hop (Hop.init @verb @url headers body)
              limit @(RequestConfig.max-redirects config)
              left limit
              running true
              result (the (Result ResponseStream ClientError)
                          (Result.Error (ClientError.Redirect @"")))]
       (while running
-        (match (exchange (RequestHop.verb &hop)
-                         (RequestHop.url &hop)
-                         (~prepare (RequestHop.url &hop)
-                                   (RequestHop.headers &hop))
-                         (RequestHop.body &hop)
+        (match (exchange (Hop.verb &hop)
+                         (Hop.url &hop)
+                         (~prepare (Hop.url &hop) (Hop.headers &hop))
+                         (Hop.body &hop)
                          config)
           (Result.Error e)
             (do (set! result (Result.Error e)) (set! running false))
           (Result.Success answer)
             (let-do [conn @(Pair.a &answer)
                      resp @(Pair.a (Pair.b &answer))]
-              (~observe &resp (RequestHop.url &hop))
+              (~observe &resp (Hop.url &hop))
               (if (redirect? @(Response.code &resp))
                 (do
                   (Connection.close conn)
@@ -1031,13 +1031,13 @@ to follow. Used by every function that takes neither a limit nor a
                     (Result.Error e)
                       (do (set! result (Result.Error e)) (set! running false))
                     (Result.Success next)
-                      (do (set! hop next) (set! left (Int.dec left)))))
+                      (do (set! hop (Box.unbox next)) (set! left (Int.dec left)))))
                 (do
                   (set! result
                         (open-stream conn
                                      resp
                                      @(Pair.b (Pair.b &answer))
-                                     (RequestHop.verb &hop)))
+                                     (Hop.verb &hop)))
                   (set! running false))))))
       result))
 
