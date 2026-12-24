@@ -164,7 +164,8 @@ are independent: a `Receive` failure is worth retrying and has been delivered.
 - `Dns`: the host name could not be resolved
 - `Connect`: no resolved address accepted a connection
 - `Tls`: the TLS handshake failed, certificate verification included
-- `Send`: the request could not be written to the connection
+- `Send`: the request could not be written to the connection, and no answer to
+  it could be read
 - `Receive`: reading the response failed, or it ended early
 - `Parse`: the response arrived but is not well-formed HTTP, or its body has a
   NUL byte and was asked for as a `String`
@@ -210,10 +211,11 @@ chain and a malformed response cannot: they fail the same way every time.")
 
   (doc delivered? "whether the server received the request before the failure.
 
-The whole request is written before the first read, so anything that fails
-while reading the response means the server has already acted on it. Retrying
-those repeats the work: for a request that is not idempotent, that is a second
-side effect, not a second chance.")
+A response is read once the whole request is written, or once the server has
+answered without taking all of it, so anything that fails while reading it means
+the server has already acted on the request. Retrying those repeats the work:
+for a request that is not idempotent, that is a second side effect, not a second
+chance.")
   (defn delivered? [e]
     (match-ref e
       (ClientError.Uri _) false
@@ -641,17 +643,35 @@ is sent as it is, and has to be in that coding.
         (set! i (find-crlf b (+ i 2))))
       (if (= i -1) -1 (+ i 4))))
 
+  (hidden readable?)
+  (private readable?)
+  ; whether a read would return at once; a TlsStream can't tell
+  (defn readable? [conn]
+    (match-ref conn
+      (Connection.Secure _) false
+      (Connection.Plain s)
+        (match (Poll.create)
+          (Result.Error _) false
+          (Result.Success p)
+            (let-do [ready (and (Result.success? &(Poll.add-read &p s))
+                                (match (Poll.wait &p 0)
+                                  (Result.Error _) false
+                                  (Result.Success events)
+                                    (not (Array.empty? &events))))]
+              (Poll.close p)
+              ready))))
+
   (hidden read-head)
   (private read-head)
-  ; `pending` is what has been read and where the head starts in it; reads only
-  ; if that does not already hold a whole head
-  (defn read-head [conn pending]
+  ; `pending` is what has been read and where the head starts in it; reads only if
+  ; that holds no whole head, and without `wait` only what has arrived
+  (defn read-head [conn pending wait]
     (let-do [buf @(Pair.a pending)
              start @(Pair.b pending)
              end (head-end &buf start)
              reading (= end -1)
              read-error (the (Maybe String) (Maybe.Nothing))]
-      (while reading
+      (while (and reading (or wait (readable? conn)))
         (let [seen (Array.length &buf)]
           (match (Connection.read-append conn &buf)
             (Result.Success n)
@@ -685,7 +705,7 @@ is sent as it is, and has to be in that coding.
 
   (hidden read-headers)
   (private read-headers)
-  (defn read-headers [conn]
+  (defn read-headers [conn wait]
     (let-do [pending (Pair.init (the (Array Byte) []) 0)
              skipped 0
              running true
@@ -693,7 +713,7 @@ is sent as it is, and has to be in that coding.
                (Result (Pair Response (Pair (Array Byte) Int)) ClientError)
                (Result.Error (ClientError.Receive @"")))]
       (while running
-        (match (read-head conn &pending)
+        (match (read-head conn &pending wait)
           (Result.Error e)
             (do (set! result (Result.Error e)) (set! running false))
           (Result.Success pair)
@@ -769,13 +789,17 @@ is sent as it is, and has to be in that coding.
                 (let [host-value (host-header &scheme &host port)
                       own (with-own-fields &headers verb host-value body)
                       req (Request.request @verb uri [] own @"")
-                      head (match (send-request &conn &(Request.str &req) body)
-                        (Result.Error e) (Result.Error (ClientError.Send e))
-                        (Result.Success _) (read-headers &conn))]
-                  (match head
-                    (Result.Success h) (Result.Success (Pair.init conn h))
+                      sent (send-request &conn &(Request.str &req) body)]
+                  ; a server that refuses a body can answer before it has read it
+                  (match (read-headers &conn (Result.success? &sent))
+                    (Result.Success head) (Result.Success (Pair.init conn head))
                     (Result.Error e)
-                      (do (Connection.close conn) (Result.Error e)))))))))
+                      (do
+                        (Connection.close conn)
+                        (Result.Error
+                          (match sent
+                            (Result.Error why) (ClientError.Send why)
+                            (Result.Success _) e))))))))))
 
   (doc default-max-redirects "is the default maximum number of HTTP redirects
 to follow. Used by every function that takes neither a limit nor a

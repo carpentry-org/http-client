@@ -306,6 +306,30 @@
            headers
            body))
 
+; A Send or a Receive error, depending on when the connection closes.
+(defn unanswered [res]
+  (let [kind (error-kind res)]
+    (if (or (= &kind "send") (= &kind "receive")) @"unanswered" kind)))
+
+; More than the buffers of a connection hold.
+(defn huge-body [] (Array.replicate 5000000 &120b))
+
+(defn refused [url]
+  (let [body (huge-body)
+        jar (CookieJar.create)]
+    (agreed
+      &[(status-and-body (Client.post url {} &body))
+        (stream-answer (Client.request-stream "POST" url {} &body))
+        (status-and-body (Client.post-with-jar url {} &body &jar))])))
+
+(defn cut-off [url]
+  (let [body (huge-body)
+        jar (CookieJar.create)]
+    (agreed
+      &[(unanswered (Client.post url {} &body))
+        (unanswered (Client.request-stream "POST" url {} &body))
+        (unanswered (Client.post-with-jar url {} &body &jar))])))
+
 (defn cookies-sent-by-post []
   (let-do [jar (CookieJar.create)]
     (ignore (Client.get-with-jar "http://127.0.0.1:8791/cookies/set/a/1" &jar))
@@ -481,9 +505,32 @@
             (set! seen (Array.push-back seen (drop-bytes line 6)))))
         (String.join "|" &seen))))
 
-; Lets the assertions below reach the private `host-header`.
+; Lets the assertions below reach private functions.
 (defmodule Client
-  (defn probe-host-header [scheme host port] (host-header scheme host port)))
+  (defn probe-host-header [scheme host port] (host-header scheme host port))
+
+  ; What there is to read after a failed send if the server has sent `begun`.
+  (defn probe-early [begun]
+    (match (TcpListener.bind "127.0.0.1" 0)
+      (Result.Error e) (fmt "cannot listen: %s" &e)
+      (Result.Success l)
+        (match (TcpStream.connect "127.0.0.1" (TcpListener.local-port &l))
+          (Result.Error e) (fmt "cannot connect: %s" &e)
+          (Result.Success s)
+            (match (TcpListener.accept &l)
+              (Result.Error e) (fmt "cannot accept: %s" &e)
+              (Result.Success peer)
+                (do
+                  (TcpStream.set-timeout &s 10)
+                  (ignore (TcpStream.send &peer begun))
+                  (let-do [conn (Connection.Plain s)
+                           found (match (read-headers &conn false)
+                             (Result.Success _) @"an answer"
+                             (Result.Error _) @"nothing")]
+                    (Connection.close conn)
+                    (TcpStream.close peer)
+                    (TcpListener.close l)
+                    found)))))))
 
 (defn count-occurrences [s needle]
   (let-do [n 0
@@ -2021,6 +2068,28 @@
       (Client.get
         "http://127.0.0.1:8791/redirect-to?url=http%3A%2F%2F127.0.0.1%3A8792%2Fheaders&status_code=302"))
     "a cross-origin redirect carries the new origin's Host header")
+
+  (assert-equal test
+    "413 [payload too large]"
+    &(refused "http://127.0.0.1:8791/refuse")
+    "an answer that comes while the body is still going out is the response")
+
+  (assert-equal test
+    "unanswered"
+    &(agreed
+      &[(cut-off "http://127.0.0.1:8791/refuse-silent")
+        (cut-off "http://127.0.0.1:8791/refuse-cut")])
+    "a close without a whole response head stays an error")
+
+  (assert-equal test
+    "nothing\nnothing\nnothing"
+    &(without-waiting
+      &(fn []
+        (String.join "\n"
+                     &[(Client.probe-early "")
+                       (Client.probe-early "HTTP/1.1 413 Payload")
+                       (Client.probe-early "HTTP/1.1 100 Continue\r\n\r\n")])))
+    "looking for an early answer does not wait for one")
 
   (assert-equal test
     "example.com"

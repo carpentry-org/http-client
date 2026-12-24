@@ -96,6 +96,16 @@
                   @"content-length" [@"9"]}
                  "x")))
 
+(defn post-huge [url]
+  (let [bytes (Array.replicate 5000000 &0b)]
+    (ignore (Client.post url (no-headers) &bytes))))
+
+(defn answered-early [] (post-huge "http://127.0.0.1:8791/refuse"))
+
+(defn unanswered [] (post-huge "http://127.0.0.1:8791/refuse-silent"))
+
+(defn half-answered [] (post-huge "http://127.0.0.1:8791/refuse-cut"))
+
 (defn too-many-with-jar []
   (let [jar (CookieJar.create)
         cfg (RequestConfig.init 0 0 1)]
@@ -133,4 +143,10 @@
     (leaked too-many-with-jar)
     "too many redirects through a cookie jar")
   (assert-equal test 0l (leaked own-framing) "a Transfer-Encoding by the caller")
-  (assert-equal test 0l (leaked replaced-fields) "fields that are replaced"))
+  (assert-equal test 0l (leaked replaced-fields) "fields that are replaced")
+  (assert-equal test
+    0l
+    (leaked answered-early)
+    "an answer before the body is out")
+  (assert-equal test 0l (leaked unanswered) "a close before the body is out")
+  (assert-equal test 0l (leaked half-answered) "a close inside an early answer"))

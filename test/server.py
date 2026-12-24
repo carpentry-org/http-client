@@ -447,6 +447,15 @@ class Handler(BaseHTTPRequestHandler):
                 b"payload too large"
             )
 
+        # answers from the head and closes, which resets a client that still sends
+        if path == "/refuse":
+            return self._send(413, "payload too large")
+        if path == "/refuse-cut":
+            self.wfile.write(b"HTTP/1.1 413 Payload Too Large\r\nContent-")
+        if path in ("/refuse-cut", "/refuse-silent"):
+            self.close_connection = True
+            return
+
         # /header-utf8 and /header-continuation: header values that are not
         # ASCII, written as raw bytes so the exact encoding reaches the client.
         if path == "/header-utf8":

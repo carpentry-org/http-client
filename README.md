@@ -253,6 +253,8 @@ A `body` is a `String` or an `(Array Byte)`. Its length is sent as `Content-Leng
       (IO.errorln &(ClientError.str &e))))
 ```
 
+A server can refuse a body before it has read all of it, with a `413` for example. Over http that answer is a `Success` like any other, so look at the status code; over https the call can still end in a `Send` error.
+
 All methods follow HTTP redirects automatically (up to `Client.default-max-redirects`,
 which is 10). For 301/302/303 responses a GET or HEAD keeps its method; any other
 method becomes a GET, and the body and the headers describing it (`Content-Type`,
