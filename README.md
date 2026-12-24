@@ -209,7 +209,7 @@ those characters are emitted unchanged.
 | Function | Purpose |
 |----------|---------|
 | `Client.get url` | HTTP GET |
-| `Client.post url headers body` | HTTP POST (auto-sets Content-Length) |
+| `Client.post url headers body` | HTTP POST |
 | `Client.put url headers body` | HTTP PUT |
 | `Client.del url` | HTTP DELETE |
 | `Client.head url` | HTTP HEAD |
@@ -240,7 +240,7 @@ those characters are emitted unchanged.
 | `Client.request-stream-with-jar-and-config verb url headers body jar config` | Streaming with jar and config |
 
 All return `(Result Response ClientError)` (or `(Result ResponseStream ClientError)` for the streaming variants).
-A `body` is a `String` or an `(Array Byte)`.
+A `body` is a `String` or an `(Array Byte)`. Its length is sent as `Content-Length`, in place of one you set yourself, unless you set `Transfer-Encoding` and send a body that is already in that coding.
 
 `ClientError` says what failed and at which stage: `Uri`, `Dns`, `Connect`, `Tls`, `Send`, `Receive`, `Parse` or `Redirect`. `ClientError.str` renders one for a human; `ClientError.retryable?` says whether another attempt could succeed, and `ClientError.delivered?` says whether the server already received the request, so a retry would repeat work it has already done.
 

@@ -83,6 +83,19 @@
   (let [jar (CookieJar.create)]
     (ignore (Client.get-with-jar "http://127.0.0.1:8791/cookies/set/a/1" &jar))))
 
+(defn own-framing []
+  (ignore
+    (Client.post "http://127.0.0.1:8791/fields"
+                 {@"transfer-encoding" [@"chunked"]}
+                 "0\r\n\r\n")))
+
+(defn replaced-fields []
+  (ignore
+    (Client.post "http://127.0.0.1:8791/fields"
+                 {@"host" [@"elsewhere"]
+                  @"content-length" [@"9"]}
+                 "x")))
+
 (defn too-many-with-jar []
   (let [jar (CookieJar.create)
         cfg (RequestConfig.init 0 0 1)]
@@ -118,4 +131,6 @@
   (assert-equal test
     0l
     (leaked too-many-with-jar)
-    "too many redirects through a cookie jar"))
+    "too many redirects through a cookie jar")
+  (assert-equal test 0l (leaked own-framing) "a Transfer-Encoding by the caller")
+  (assert-equal test 0l (leaked replaced-fields) "fields that are replaced"))

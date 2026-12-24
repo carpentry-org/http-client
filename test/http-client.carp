@@ -300,6 +300,12 @@
                                                      &jar
                                                      &cfg))])))
 
+(defn after-303 [verb headers body]
+  (by-verb verb
+           "http://127.0.0.1:8791/redirect-to?url=/fields&status_code=303"
+           headers
+           body))
+
 (defn cookies-sent-by-post []
   (let-do [jar (CookieJar.create)]
     (ignore (Client.get-with-jar "http://127.0.0.1:8791/cookies/set/a/1" &jar))
@@ -1601,6 +1607,80 @@
               &{@"cookie" [@"a=1"]}
               "")
     "a cookie set by hand stays with the origin it was meant for")
+
+  (assert-equal test
+    "200 [PUT 2+0 2 - 127.0.0.1:8791 close]"
+    &(by-verb "PUT" "http://127.0.0.1:8791/fields" &{} "{}")
+    "each function that takes a verb sends the length of a text body")
+
+  (assert-equal test
+    "200 [PUT 20+0 20 - 127.0.0.1:8791 close]"
+    &(by-verb "PUT" "http://127.0.0.1:8791/fields" &{} &(binary))
+    "each function that takes a verb sends the length of a binary body")
+
+  (assert-equal test
+    "200 [DELETE 2+0 2 - 127.0.0.1:8791 close]"
+    &(by-verb "DELETE"
+              "http://127.0.0.1:8791/fields"
+              &{@"Content-Length" [@"99"]
+                @"content-length" [@"2" @"3"]}
+              "{}")
+    "one right length replaces the caller's, whatever its spelling")
+
+  (assert-equal test
+    "200 [POST 0+12 - chunked 127.0.0.1:8791 close]"
+    &(let [headers {@"transfer-encoding" [@"chunked"]
+                    @"host" [@"elsewhere"]}
+           body "2\r\n{}\r\n0\r\n\r\n"
+           url "http://127.0.0.1:8791/fields"]
+      (agreed
+        &[(by-verb "POST" url &headers body)
+          (status-and-body (Client.post url @&headers body))]))
+    "a body that the caller has chunked gets no length, and only one Host")
+
+  (assert-equal test
+    "200 [POST 0+0 0 - 127.0.0.1:8791 close]"
+    &(by-verb "POST"
+              "http://127.0.0.1:8791/fields"
+              &{@"content-length" [@"5"]}
+              "")
+    "an empty POST has a length of 0")
+
+  (assert-equal test
+    "200 [PUT 0+0 0 - 127.0.0.1:8791 close]\n200 [PATCH 0+0 0 - 127.0.0.1:8791 close]"
+    &(let [url "http://127.0.0.1:8791/fields"]
+      (String.join "\n"
+                   &[(status-and-body (Client.put url {} ""))
+                     (status-and-body (Client.patch url {} ""))]))
+    "an empty PUT or PATCH has a length of 0")
+
+  (assert-equal test
+    "200 [DELETE 0+0 - - 127.0.0.1:8791 close]"
+    &(by-verb "DELETE"
+              "http://127.0.0.1:8791/fields"
+              &{@"content-length" [@"5"]}
+              "")
+    "an empty DELETE has no length")
+
+  (assert-equal test
+    "200 [GET 0+0 - - 127.0.0.1:8791 close]"
+    &(agreed
+      &[(after-303 "PUT" &{@"content-length" [@"99"]} "{}")
+        (after-303 "PUT"
+                   &{@"transfer-encoding" [@"chunked"]}
+                   "2\r\n{}\r\n0\r\n\r\n")
+        (after-303 "POST" &{} "")
+        (after-303 "DELETE" &{} "")])
+    "a 303 drops the body, its length and its coding")
+
+  (assert-equal test
+    "200 [GET 0+0 - - 127.0.0.1:8791 close]"
+    &(by-verb "GET"
+              "http://127.0.0.1:8791/fields"
+              &{@"host" [@"elsewhere"]
+                @"connection" [@"keep-alive"]}
+              "")
+    "a host or connection in another spelling is not sent as well")
 
   (assert-equal test
     "200 [cookies: a=1]"

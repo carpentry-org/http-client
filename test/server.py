@@ -173,6 +173,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(
                 200, f"{self.command} {size} {digest} {body[:8].hex() or '-'} {ctype}"
             )
+        # /fields: method, body as in /echo, then the fields that frame and route a
+        # request, with a `|` between repeated ones
+        if path == "/fields":
+            body, extra = self._sent()
+            fields = ("Content-Length", "Transfer-Encoding", "Host", "Connection")
+            values = ["|".join(self.headers.get_all(name, ["-"])) for name in fields]
+            return self._send(
+                200, " ".join([self.command, f"{len(body)}+{len(extra)}", *values])
+            )
         # /parts: a line per part of a multipart body, its header lines and its data
         if path == "/parts":
             delimiter = b"\r\n--" + self.headers.get_boundary().encode()
