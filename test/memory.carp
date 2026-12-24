@@ -83,6 +83,17 @@
   (let [jar (CookieJar.create)]
     (ignore (Client.get-with-jar "http://127.0.0.1:8791/cookies/set/a/1" &jar))))
 
+(defn too-many-with-jar []
+  (let [jar (CookieJar.create)
+        cfg (RequestConfig.init 0 0 1)]
+    (ignore
+      (Client.request-with-jar-and-config "POST"
+                                          "http://127.0.0.1:8791/redirect/2"
+                                          (no-headers)
+                                          "x"
+                                          &jar
+                                          &cfg))))
+
 (deftest test
   (assert-equal test 0l (leaked get-length) "a Content-Length response")
   (assert-equal test 0l (leaked get-chunked) "a chunked response after a 103")
@@ -103,4 +114,8 @@
     "a binary body dropped by a 303")
   (assert-equal test 0l (leaked encode-bytes) "a binary multipart body")
   (assert-equal test 0l (leaked nul-head) "a NUL in the response head")
-  (assert-equal test 0l (leaked with-jar) "a request through a cookie jar"))
+  (assert-equal test 0l (leaked with-jar) "a request through a cookie jar")
+  (assert-equal test
+    0l
+    (leaked too-many-with-jar)
+    "too many redirects through a cookie jar"))

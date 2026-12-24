@@ -236,6 +236,70 @@
       (set! Client.default-max-redirects limit)
       (String.join "\n" &answers))))
 
+; The answer that all of them gave, or every one of them.
+(defn agreed [answers]
+  (if (Array.all? &(fn [a] (= a (Array.unsafe-first answers))) answers)
+    @(Array.unsafe-first answers)
+    (String.join "\n" answers)))
+
+; `status-and-body` for a stream.
+(defn stream-answer [res]
+  (match res
+    (Result.Error e) (ClientError.message &e)
+    (Result.Success stream)
+      (let-do [status-code @(ResponseStream.status-code &stream)
+               drained (Client.drain-stream &stream)]
+        (ResponseStream.close stream)
+        (match drained
+          (Result.Success body) (fmt "%d [%s]" status-code &body)
+          (Result.Error e) (ClientError.message &e)))))
+
+(defn limited-with-jar [limit]
+  (let-do [url "http://127.0.0.1:8791/redirect/2"
+           jar (CookieJar.create)
+           before Client.default-max-redirects]
+    (set! Client.default-max-redirects limit)
+    (let-do [answers [(status-and-body
+                        (Client.request-with-jar "GET" url {} "" &jar))
+                      (stream-answer
+                        (Client.request-stream-with-jar "GET" url {} "" &jar))
+                      (status-and-body (Client.get-with-jar url &jar))
+                      (status-and-body (Client.head-with-jar url &jar))
+                      (status-and-body (Client.del-with-jar url &jar))
+                      (status-and-body (Client.post-with-jar url {} "x" &jar))
+                      (status-and-body (Client.put-with-jar url {} "x" &jar))
+                      (status-and-body (Client.patch-with-jar url {} "x" &jar))]]
+      (set! Client.default-max-redirects before)
+      (agreed &answers))))
+
+; What the ten functions that take a verb get for the same request.
+(defn by-verb [verb url headers body]
+  (let [cfg (RequestConfig.init 5 5 2)
+        jar (CookieJar.create)]
+    (agreed
+      &[(status-and-body (Client.request verb url @headers body))
+        (status-and-body
+          (Client.request-with-max-redirects verb url @headers body 2))
+        (status-and-body
+          (Client.request-with-config verb url @headers body &cfg))
+        (status-and-body (Client.request-with-jar verb url @headers body &jar))
+        (status-and-body
+          (Client.request-with-jar-and-config verb url @headers body &jar &cfg))
+        (stream-answer (Client.request-stream verb url @headers body))
+        (stream-answer
+          (Client.request-stream-with-max-redirects verb url @headers body 2))
+        (stream-answer
+          (Client.request-stream-with-config verb url @headers body &cfg))
+        (stream-answer
+          (Client.request-stream-with-jar verb url @headers body &jar))
+        (stream-answer
+          (Client.request-stream-with-jar-and-config verb
+                                                     url
+                                                     @headers
+                                                     body
+                                                     &jar
+                                                     &cfg))])))
+
 (defn cookies-sent-by-post []
   (let-do [jar (CookieJar.create)]
     (ignore (Client.get-with-jar "http://127.0.0.1:8791/cookies/set/a/1" &jar))
@@ -1524,6 +1588,19 @@
     "too many redirects (max 1)\ntoo many redirects (max 1)\ntoo many redirects (max 1)\ntoo many redirects (max 1)"
     &(limited-by-default)
     "the functions with a body keep to default-max-redirects")
+
+  (assert-equal test
+    "too many redirects (max 0)\ntoo many redirects (max 1)"
+    &(String.join "\n" &[(limited-with-jar 0) (limited-with-jar 1)])
+    "the functions with a jar keep to default-max-redirects")
+
+  (assert-equal test
+    "200 [cookies: ]"
+    &(by-verb "GET"
+              "http://127.0.0.1:8791/redirect-to?url=%2F%2F127.0.0.1%3A8792%2Fcookies"
+              &{@"cookie" [@"a=1"]}
+              "")
+    "a cookie set by hand stays with the origin it was meant for")
 
   (assert-equal test
     "200 [cookies: a=1]"
