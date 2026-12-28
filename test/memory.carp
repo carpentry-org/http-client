@@ -50,6 +50,24 @@
       (do (ignore (Client.drain-bytes &s)) (ResponseStream.close s))
     (Result.Error _) ()))
 
+(defn read-events [framing stream]
+  (let [url (fmt "http://127.0.0.1:8791/events/%s?%s" framing stream)]
+    (match (Client.request-stream "GET" &url (no-headers) "")
+      (Result.Success body)
+        (let-do [events (EventStream.from body)]
+          (while (Maybe.just? &(EventStream.poll &events)) ())
+          (EventStream.close events))
+      (Result.Error _) ())))
+
+(defn all-fields []
+  (read-events "chunked"
+               ":%0Aid:1%0Aevent:a%0Aretry:5%0Adata:1%0Adata:2%0A%0Aid:2%0Adata:3%0A%0A"))
+
+(defn cut-event [] (read-events "close" "id:1%0Aevent:a%0Adata:1%0Adata:2"))
+
+(defn nul-event []
+  (read-events "chunked" "id:1%0Adata:1%0A%0Aid:2%0Aevent:%00%0Adata:2%0A%0A"))
+
 (defn some-bytes [] (Array.replicate 12 &0b))
 
 (defn post-bytes []
@@ -149,4 +167,7 @@
     (leaked answered-early)
     "an answer before the body is out")
   (assert-equal test 0l (leaked unanswered) "a close before the body is out")
-  (assert-equal test 0l (leaked half-answered) "a close inside an early answer"))
+  (assert-equal test 0l (leaked half-answered) "a close inside an early answer")
+  (assert-equal test 0l (leaked all-fields) "events with every field")
+  (assert-equal test 0l (leaked cut-event) "an event that isn’t finished")
+  (assert-equal test 0l (leaked nul-event) "a NUL in an event"))

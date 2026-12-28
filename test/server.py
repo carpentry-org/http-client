@@ -13,7 +13,7 @@ import struct
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, unquote, unquote_to_bytes
 
 # bodies for /binary/<name>/<framing>; "png" is a signature and an IHDR chunk
 BINARY = {
@@ -390,6 +390,27 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(
                 b"HTTP/1.1 200 OK\r\n" + fields + b"Connection: close\r\n\r\n" + sent
             )
+            return
+        # /events/<framing>[-<end>]?<stream>: an event stream, percent-encoded, with an
+        # `&` between parts that are sent on their own. It ends properly, or is `cut`
+        # off, `reset`, or `held` open for 10 s.
+        if path.startswith("/events/"):
+            framing, _, end = path[len("/events/") :].partition("-")
+            parts = [unquote_to_bytes(part) for part in parsed.query.split("&")]
+            fields = b""
+            if framing == "chunked":
+                fields = b"Transfer-Encoding: chunked\r\n"
+                parts = [b"%x\r\n%s\r\n" % (len(p), p) for p in parts if p]
+                if not end:
+                    parts.append(b"0\r\n\r\n")
+            elif framing == "length":
+                fields = b"Content-Length: %d\r\n" % sum(map(len, parts))
+            head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+            self._sends(head + fields + b"Connection: close\r\n\r\n", *parts)
+            if end == "reset":
+                self._abort(b"")
+            if end == "held":
+                time.sleep(10)
             return
         # a text chunk, then one with a NUL
         if path == "/chunked-late-nul":

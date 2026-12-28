@@ -520,6 +520,8 @@ A `String` can't hold a NUL byte, so a chunk with one ends the stream with a
   (doc close! "closes the underlying connection by reference.")
   (defn close! [s] (Connection.close! (conn s))))
 
+(load "src/event-stream.carp")
+
 (doc Client "is an HTTP client that supports both HTTP and HTTPS.
 
 Every function that takes a `body` takes a `String` or an `(Array Byte)`; only

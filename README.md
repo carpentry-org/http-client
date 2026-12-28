@@ -1,7 +1,7 @@
 ## http-client
 
 An HTTP/HTTPS client for Carp with streaming support, chunked transfer-encoding,
-and SSE-friendly response reading.
+and a reader for server-sent events.
 
 Built on [socket](https://github.com/carpentry-org/socket),
 [http](https://github.com/carpentry-org/http), and
@@ -131,6 +131,56 @@ takes a `String` or an `(Array Byte)`:
   (Result.Success r) (println* (Response.code &r))
   (Result.Error e) (IO.errorln &(ClientError.str &e)))
 ```
+
+### Server-sent events
+
+`EventStream` reads the events of a `text/event-stream` response, by the rules
+that browsers follow:
+
+```clojure
+(match (Client.request-stream "GET" url {@"Accept" [@"text/event-stream"]} "")
+  (Result.Success body)
+    (if (= @(ResponseStream.status-code &body) 200)
+      (let-do [events (EventStream.from body)]
+        (while-do true
+          (match (EventStream.poll &events)
+            (Maybe.Nothing) (break)
+            (Maybe.Just e)
+              (println* (ServerEvent.name &e) ": " (ServerEvent.data &e))))
+        (EventStream.close events))
+      (do
+        (IO.errorln "no events")
+        (ResponseStream.close body)))
+  (Result.Error e) (IO.errorln &(ClientError.str &e)))
+```
+
+Check the status first, as above. An error page has no events in it, and
+`EventStream` doesn't call that an error. It doesn't look at the `Content-Type`
+either.
+
+`poll` waits for the next event and returns `Nothing` when the stream has ended.
+Whether something went wrong can't always be told: a server that sends neither
+a `Content-Length` nor chunks, like
+[web](https://github.com/carpentry-org/web), gives `EventStream.error` nothing to
+go by when the connection breaks. To stay connected, do the same in every case:
+wait as long as the server asks for, and make a new request with the last ID.
+
+```clojure
+(defn reconnect [url events]
+  (let-do [headers {@"Accept" [@"text/event-stream"]}
+           id (EventStream.last-id events)
+           pause (Maybe.from @(EventStream.retry events) 3000)]
+    (unless (String.empty? id) (Map.put! &headers "Last-Event-ID" &[@id]))
+    (System.sleep-seconds (max 1 (/ pause 1000)))
+    (Client.request-stream "GET" url headers "")))
+```
+
+If the new stream ends before it has sent an ID, its `last-id` is empty: go on
+from the old one then.
+
+A read timeout has to be longer than the server's pause between two events or
+comments, because it ends the stream. web sends something every 15 seconds.
+Without a read timeout, `poll` waits forever on a connection that died silently.
 
 ### Cookie jar
 
@@ -313,6 +363,20 @@ transport dispatch, but exposed in case you want lower-level control.
 | `Client.drain-bytes stream` | The same as `(Result (Array Byte) ClientError)`, for a body that is not text |
 | `ResponseStream.close stream` | Close the underlying connection |
 | `ResponseStream.status-code stream` | The HTTP status code from the response headers |
+
+### `EventStream`
+
+| Function | Purpose |
+|----------|---------|
+| `EventStream.from stream` | Reads the body of a `ResponseStream` as server-sent events |
+| `EventStream.poll events` | Returns `(Maybe ServerEvent)` — the next event, or `Nothing` when the stream has ended |
+| `EventStream.error events` | The error that ended the stream, if there is one to see |
+| `EventStream.last-id events` | The ID to send as `Last-Event-ID`, or an empty string |
+| `EventStream.retry events` | Returns `(Maybe Int)` — the milliseconds to wait before a new request, if the server has sent them |
+| `EventStream.close events` | Close the underlying connection |
+
+A `ServerEvent` has a `name` (`message` if the server gave none), its `data`, and
+the `id` that is valid for it.
 
 ## Notes
 
