@@ -449,6 +449,56 @@
         (TcpListener.close l)
         outcome)))
 
+; Runs `f` on the events of `/events/<framing>?<stream>`, see server.py, under a
+; 1 s read timeout.
+(defn with-events [framing stream f]
+  (let [url (fmt "http://127.0.0.1:8791/events/%s?%s" framing stream)
+        cfg (RequestConfig.init 0 1 10)]
+    (match (Client.request-stream-with-config "GET" &url {} "" &cfg)
+      (Result.Error e) (ClientError.message &e)
+      (Result.Success body)
+        (let-do [events (EventStream.from body)
+                 res (~f &events)]
+          (EventStream.close events)
+          res))))
+
+; Every event as [name|data|id], then how the stream ended.
+(defn all-events [events]
+  (let-do [seen @""]
+    (while-do true
+      (match (EventStream.poll events)
+        (Maybe.Nothing) (break)
+        (Maybe.Just e)
+          (set! seen
+                (fmt "%s[%s|%s|%s]"
+                     &seen
+                     (ServerEvent.name &e)
+                     (ServerEvent.data &e)
+                     (ServerEvent.id &e)))))
+    (fmt "%s %s"
+         &seen
+         &(match @(EventStream.error events)
+           (Maybe.Nothing) @"clean"
+           (Maybe.Just e)
+             (error-kind (the (Result Int ClientError) (Result.Error e)))))))
+
+(defn events-of [framing stream] (with-events framing stream &all-events))
+
+; What a program needs to go on after the last event: the ID and the time to wait.
+(defn resume-point [events]
+  (do
+    (ignore (all-events events))
+    (fmt "[%s] %d"
+         (EventStream.last-id events)
+         (Maybe.from @(EventStream.retry events) -1))))
+
+(defn resume-from [stream] (with-events "chunked" stream &resume-point))
+
+(defn first-event [events]
+  (match (EventStream.poll events)
+    (Maybe.Nothing) @"nothing"
+    (Maybe.Just e) @(ServerEvent.data &e)))
+
 (def probe-names
   [@"CONTENT-TYPE"
    @"Content-Encoding"
@@ -2120,5 +2170,214 @@
     "[::1]"
     &(Client.probe-host-header "http" "[::1]" 80)
     "an IPv6 literal keeps its brackets without a port")
+
+  (assert-equal test
+    "[message|1|][message|3|] clean"
+    &(events-of "chunked"
+                "%EF%BB%BFdata:1%0A%0A%EF%BB%BFdata:2%0A%0Adata:3%0A%0A")
+    "a byte order mark is skipped only at the start of a stream")
+
+  (assert-equal test
+    "[message|2|][message|3|] clean"
+    &(events-of "length"
+                "%EF%BB%BF%EF%BB%BFdata:1%0A%0Adata:2%0A%0Adata:3%0A%0A")
+    "only one byte order mark is skipped")
+
+  (assert-equal test
+    "[message|1|] clean"
+    &(events-of "chunked" "%EF&%BB%BFdata:1%0A%0A")
+    "a byte order mark can come in two reads")
+
+  (assert-equal test
+    "[message|1|] clean"
+    &(events-of "chunked" "%EF%BB%BF%0Adata:1%0A%0A")
+    "a line with nothing but the byte order mark is blank")
+
+  (assert-equal test
+    "[message|1\n2\n3\n4|] clean"
+    &(events-of "close"
+                &(String.concat
+                  &[@"data:1%0D:%0A:%0D%0Adata:2%0A:"
+                    (String.repeat 2048 "long")
+                    @"%0Ddata:3%0A:data:fail%0D:"
+                    (String.repeat 2048 "long")
+                    @"%0Adata:4%0A%0A"]))
+    "comments are skipped, and several data lines are joined")
+
+  (assert-equal test
+    "[message||][message|\n|][message|test|] clean"
+    &(events-of "close" "data:%0A%0Adata%0Adata%0A%0Adata:test%0A%0A")
+    "a field without a colon is empty, and empty data makes an event")
+
+  (assert-equal test
+    "[test|x|][message|x|] clean"
+    &(events-of "chunked" "event:test%0Adata:x%0A%0Adata:x%0A%0A")
+    "a name is for one event")
+
+  (assert-equal test
+    "[message|x|] clean"
+    &(events-of "chunked" "event:test%0A%0Adata:x%0A%0A")
+    "a name without data is dropped at the blank line")
+
+  (assert-equal test
+    "[message|data|] clean"
+    &(events-of "length" "event:%20%0Adata:data%0A%0A")
+    "an empty name means message")
+
+  (assert-equal test
+    "[message| 2\n1\n3\n\n4|] clean"
+    &(events-of "chunked"
+                "data:%20%202%0DData:1%0Adata:1%0Dda-ta:3%0Ddata_5%0Adata:3%0Ddata:%0D%0A%20data:32%0Adata:4%0A%0A")
+    "a field counts only under its exact name, and loses one space")
+
+  (assert-equal test
+    "[message|test\n\ntest|] clean"
+    &(events-of "chunked"
+                "data:test%0A%20data%0Adata%0Afoobar:xxx%0Ajustsometext%0A:thisisacommentyay%0Adata:test%0A%0A")
+    "unknown fields are ignored")
+
+  (assert-equal test
+    "[message|\ttest\n\ntest|] clean"
+    &(events-of "close" "data:%09test%0Ddata:%20%0Adata:test%0A%0A")
+    "a tab at the start of a value is kept")
+
+  (assert-equal test
+    "[message|a:b: c|] clean"
+    &(events-of "close" "data:a:b:%20c%0A%0A")
+    "a value can have colons")
+
+  (assert-equal test
+    "[message|ok…|…] clean"
+    &(events-of "chunked" "id:%20%E2%80%A6%0Adata:ok%E2%80&%A6%0A%0A")
+    "a character can come in two reads")
+
+  (assert-equal test
+    "[message|test\n\ntest|] clean"
+    &(events-of "length" "data:test%0D%0Adata%0Adata:test%0D%0A%0D%0A")
+    "a line can end in CRLF")
+
+  (assert-equal test
+    "[message|1|][message|2|] clean"
+    &(events-of "length" "data:1%0D%0Ddata:2%0D%0D")
+    "a line can end in CR")
+
+  (assert-equal test
+    "[message|1\n2|][message|3|] clean"
+    &(events-of "chunked" "data:1%0D&%0Adata:2%0D&%0A%0D&%0Adata:3%0D%0A%0D%0A")
+    "a CRLF that comes in two reads ends one line")
+
+  (assert-equal test
+    "[message|1|] clean"
+    &(events-of "close" "data:1%0D&%0A%0A")
+    "a LF after a CRLF ends a line of its own")
+
+  (assert-equal test
+    "[message|1|] clean"
+    &(events-of "close" "da&ta:1&%0A&%0A")
+    "a line can come in many reads")
+
+  (assert-equal test
+    "[message|1|1][message|2|1][message|3|2][message|4|2] clean"
+    &(events-of "chunked"
+                "id:%201%0Adata:%201%0A%0Adata:%202%0A%0Aid:%202%0Adata:3%0A%0Adata:4%0A%0A")
+    "an ID stays until another one comes")
+
+  (assert-equal test
+    "[message|1|1][message|2|][message|3|3][message|4|] clean"
+    &(events-of "close"
+                "id:1%0Adata:1%0A%0Aid:%0Adata:2%0A%0Aid:3%0Adata:3%0A%0Aid%0Adata:4%0A%0A")
+    "an empty ID ends the last one")
+
+  (assert-equal test
+    "[message|x|7] clean"
+    &(events-of "chunked" "id:%207%0A%0Adata:%20x%0A%0Aid:%208%0Adata:%20cut")
+    "an event that isn’t finished is dropped")
+
+  (assert-equal test
+    " clean, clean, clean, clean"
+    &(String.join ","
+                  &[(events-of "length" "")
+                    (events-of "close" "%0A")
+                    (events-of "length" "%0D%0A%0D%0A")
+                    (events-of "chunked" ":%0A%0A:%0A%0A")])
+    "blank lines and comments alone make no event")
+
+  (assert-equal test
+    " clean"
+    &(events-of "nowhere" "")
+    "an error page has no events, and that is no error")
+
+  (assert-equal test
+    "[] -1"
+    &(resume-from "data:x%0A%0A")
+    "a server doesn’t have to send an ID or a retry")
+
+  (assert-equal test
+    "[7] -1"
+    &(resume-from "id:%207%0A%0Aid:%208%0Adata:%20cut%0Aretry:5")
+    "an ID counts from its blank line on, and retry from the end of its line")
+
+  (assert-equal test
+    "[] 1000"
+    &(resume-from "retry:1000%0Adata:test1%0A%0Aid:test%0Adata:test2")
+    "retry is what the server asks for")
+
+  (assert-equal test
+    "[] 3000"
+    &(resume-from "retry:03000%0Aretry:1000x%0Aretry:-5%0Aretry:%0Aretry%0A")
+    "only a number in digits changes retry")
+
+  (assert-equal test
+    "[] 2147483647"
+    &(resume-from
+      "retry:2147483647%0Aretry:2147483648%0Aretry:4294967301%0Aretry:99999999999999999999%0A")
+    "a number too large for retry changes nothing")
+
+  (assert-equal test
+    "[message|x|1] clean"
+    &(events-of "chunked" "id:1%0Aid:2%003%0Adata:x%0A%0A")
+    "an ID with a NUL is ignored")
+
+  (assert-equal test
+    "[message|1\n2|] clean"
+    &(events-of "chunked"
+                "data:1%0A:%00%0Ax:%00%0Adata%00:3%0A%00data:4%0A%00%0Aretry:1%00%0Adata:2%0A%0A")
+    "a NUL in a comment or an unknown field doesn’t matter")
+
+  (assert-equal test
+    "[message|1|] parse"
+    &(events-of "chunked"
+                "data:1%0A%0Adata:a%00b%0A%0Adata:3%0A%0A&data:4%0A%0A")
+    "a NUL in the data ends the stream with an error")
+
+  (assert-equal test
+    "[message|1|] parse"
+    &(events-of "close" "data:1%0A%0Aevent:a%00b%0Adata:2%0A%0Adata:3%0A%0A")
+    "a NUL in the name ends the stream with an error")
+
+  (assert-equal test
+    "[message|1|] parse, [message|1|] receive, [message|1|] receive"
+    &(String.join ", "
+                  &[(events-of "chunked-cut" "data:1%0A%0Adata:2%0A")
+                    (events-of "chunked-reset" "data:1%0A%0Adata:2%0A")
+                    (events-of "chunked-held" "data:1%0A%0Adata:2%0A")])
+    "a chunked stream that breaks or falls silent ends in an error")
+
+  (assert-equal test
+    "[message|1|] clean, [message|1|] clean, [message|1|] clean"
+    &(String.join ", "
+                  &[(events-of "close-cut" "data:1%0A%0Adata:2%0A")
+                    (events-of "close-reset" "data:1%0A%0Adata:2%0A")
+                    (events-of "close-held" "data:1%0A%0Adata:2%0A")])
+    "a stream without a length or chunks ends cleanly in any case")
+
+  (assert-equal test
+    "1 1"
+    &(without-waiting
+      &(fn []
+        (String.join " "
+                     &[(with-events "chunked-held" "data:1%0A%0A" &first-event)
+                       (with-events "close-held" "data:1%0D%0D" &first-event)])))
+    "an event is handed out as soon as its blank line has come")
 
   (cookie-jar-tests test))

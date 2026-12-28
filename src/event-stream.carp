@@ -1,0 +1,225 @@
+(doc ServerEvent "is an event that a server has sent, as read by
+[`EventStream.poll`](./EventStream.html#poll).
+
+- `name`: the kind of event, `message` if the server gave none
+- `data`: what it carries; several `data` lines are joined with newlines
+- `id`: the last ID that the server has sent so far, or an empty string")
+(deftype ServerEvent [name String
+                      data String
+                      id String])
+
+(defmodule EventStream
+  (hidden State)
+  (deftype State
+    [body ResponseStream
+     chunk (Array Byte)
+     pos Int
+     line StringBuf
+     ended Byte
+     name String
+     data StringBuf
+     next-id String
+     last-id String
+     retry (Maybe Int)]))
+
+(doc EventStream "reads server-sent events (`text/event-stream`) from a
+response body, by the rules that browsers follow (WHATWG HTML §9.2.6).
+
+```
+(match (Client.request-stream \"GET\" url {@\"Accept\" [@\"text/event-stream\"]} \"\")
+  (Result.Success body)
+    (if (= @(ResponseStream.status-code &body) 200)
+      (let-do [events (EventStream.from body)]
+        (while-do true
+          (match (EventStream.poll &events)
+            (Maybe.Nothing) (break)
+            (Maybe.Just e) (IO.println (ServerEvent.data &e))))
+        (EventStream.close events))
+      (do
+        (IO.errorln \"no events\")
+        (ResponseStream.close body)))
+  (Result.Error e) (IO.errorln &(ClientError.str &e)))
+```
+
+The status and the `Content-Type` of the response are not looked at. An error
+page has no events in it and is no error here, so check them before `from`.
+
+To stay connected, make a new request whenever a stream has ended, whatever
+`error` says: wait as long as `retry` says, and send `last-id` as the header
+`Last-Event-ID`.")
+; boxed, as the C code defines `State` after `EventStream`
+(deftype EventStream [state (Box EventStream.State)])
+
+(defmodule EventStream
+  (hidden init)
+  (private init)
+  (hidden state)
+  (private state)
+  (hidden set-state)
+  (private set-state)
+  (hidden set-state!)
+  (private set-state!)
+  (hidden update-state)
+  (private update-state)
+  (hidden copy)
+  (hidden delete)
+  (hidden str)
+  (hidden prn)
+
+  (doc from "reads `body` as a stream of events.")
+  (defn from [body]
+    (EventStream.init
+      (Box.init
+        (State.init body
+                    []
+                    0
+                    (StringBuf.create)
+                    0b
+                    @""
+                    (StringBuf.create)
+                    @""
+                    @""
+                    (Maybe.Nothing)))))
+
+  (hidden fail!)
+  (private fail!)
+  (defn fail! [s]
+    (do
+      (ResponseStream.set-error! (State.body s)
+                                 (Maybe.Just
+                                   (ClientError.Parse
+                                     @"an event has a NUL byte, which a String can't hold")))
+      (ResponseStream.set-done! (State.body s) true)
+      (State.set-pos! s (Array.length (State.chunk s)))))
+
+  (hidden milliseconds)
+  (private milliseconds)
+  ; `old` unless `text` is a number that fits an Int, in digits only
+  (defn milliseconds [text old]
+    (let-do [n 0
+             ok (not (String.empty? text))]
+      (for [i 0 (String.length text)]
+        (let [d (- (Char.to-int (String.char-at text i)) 48)]
+          (if (or (< d 0) (or (> d 9) (> n (/ (- Int.MAX d) 10))))
+            (do (set! ok false) (break))
+            (set! n (+ (* n 10) d)))))
+      (if ok (Maybe.Just n) old)))
+
+  (hidden field!)
+  (private field!)
+  ; a comment is a field without a name, and unknown fields are ignored
+  (defn field! [s line]
+    (let [n (String.length line)
+          colon (String.index-of line \:)
+          end (if (= colon -1) n colon)
+          name (String.byte-slice line 0 end)
+          rest (String.byte-slice line (min n (inc end)) n)
+          value (if (byte-starts-with? &rest " ") (drop-bytes &rest 1) rest)]
+      (cond
+        (= &name "data")
+          (do
+            (StringBuf.append-str (State.data s) &value)
+            (StringBuf.append-char (State.data s) \newline))
+        (= &name "event") (State.set-name! s value)
+        (= &name "id") (State.set-next-id! s value)
+        (= &name "retry")
+          (State.set-retry! s (milliseconds &value @(State.retry s)))
+        ())))
+
+  (hidden dispatch!)
+  (private dispatch!)
+  ; a blank line ends an event, which counts only if it has data
+  (defn dispatch! [s]
+    (let-do [data (StringBuf.to-string (State.data s))
+             n (String.length &data)
+             name (if (String.empty? (State.name s)) @"message" @(State.name s))]
+      (State.set-last-id! s @(State.next-id s))
+      (State.set-name! s @"")
+      (if (= n 0)
+        (Maybe.Nothing)
+        (Maybe.Just
+          (ServerEvent.init name
+                            (String.byte-slice &data 0 (dec n))
+                            @(State.last-id s))))))
+
+  (hidden end-line!)
+  (private end-line!)
+  ; `end` is the CR or LF behind the line
+  (defn end-line! [s end]
+    (let-do [n (StringBuf.length (State.line s))
+             text (StringBuf.to-string (State.line s))
+             before @(State.ended s)]
+      (State.set-ended! s end)
+      (when-do (and (= before 0b)
+                    (byte-starts-with? &text
+                                       &(String.from-bytes &[239b 187b 191b])))
+        (set! text (drop-bytes &text 3))
+        (set! n (- n 3)))
+      (cond
+        (and (= n 0) (and (= before 13b) (= end 10b)))
+        (Maybe.Nothing)
+        (= n 0)
+        (dispatch! s)
+        (= n (String.length &text))
+        (do (field! s &text) (Maybe.Nothing))
+        ; with a NUL in it, a line counts only as a part of an event
+        (or (byte-starts-with? &text "data:") (byte-starts-with? &text "event:"))
+        (do (fail! s) (Maybe.Nothing))
+        (Maybe.Nothing))))
+
+  (hidden line-end)
+  (private line-end)
+  ; the position of the first CR or LF in `b` from `start` on, or its length
+  (defn line-end [b start]
+    (let-do [i start]
+      (while (and (< i (Array.length b))
+                  (let [c @(Array.unsafe-nth b i)] (and (/= c 10b) (/= c 13b))))
+        (set! i (inc i)))
+      i))
+
+  (doc poll "waits for the next event. Returns `Nothing` when the stream has
+ended, for whatever reason.
+
+An event that the stream ends in the middle of is dropped. One with a NUL byte
+in its name or its data ends the stream with a `ClientError.Parse`, because a
+`String` can't hold it.")
+  (defn poll [events]
+    (let-do [s (Box.peek (state events))
+             event (the (Maybe ServerEvent) (Maybe.Nothing))
+             open true]
+      (while-do (and open (Maybe.nothing? &event))
+        (let [start @(State.pos s)
+              n (Array.length (State.chunk s))]
+          (if (= start n)
+            (match (ResponseStream.poll-bytes (State.body s))
+              (Maybe.Just piece)
+                (do (State.set-chunk! s piece) (State.set-pos! s 0))
+              (Maybe.Nothing) (set! open false))
+            (let-do [end (line-end (State.chunk s) start)]
+              (StringBuf.append-bytes (State.line s)
+                                      &(Array.slice (State.chunk s) start end))
+              (State.set-pos! s (min n (inc end)))
+              (when (< end n)
+                (set! event
+                      (end-line! s @(Array.unsafe-nth (State.chunk s) end))))))))
+      event))
+  (implements poll EventStream.poll)
+
+  (doc error "returns the error that ended the stream, if there is one to see.
+
+`Nothing` doesn't mean that the server was done: if it sends neither a
+`Content-Length` nor chunks, as web does, then a connection that breaks and a
+read timeout look like the end of the response.")
+  (defn error [events]
+    (ResponseStream.error (State.body (Box.peek (state events)))))
+
+  (doc last-id "returns the ID to go on from, or an empty string.")
+  (defn last-id [events] (State.last-id (Box.peek (state events))))
+
+  (doc retry "returns how many milliseconds the server asks a client to wait
+before it connects again, if it does.")
+  (defn retry [events] (State.retry (Box.peek (state events))))
+
+  (doc close "closes the connection.")
+  (defn close [events]
+    (ResponseStream.close! (State.body (Box.peek (state &events))))))
