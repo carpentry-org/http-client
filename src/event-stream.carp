@@ -61,6 +61,10 @@ To stay connected, make a new request whenever a stream has ended, whatever
   (private set-state!)
   (hidden update-state)
   (private update-state)
+  (hidden copy)
+  (hidden delete)
+  (hidden str)
+  (hidden prn)
 
   (doc from "reads `body` as a stream of events.")
   (defn from [body]
@@ -152,18 +156,16 @@ To stay connected, make a new request whenever a stream has ended, whatever
         (set! text (drop-bytes &text 3))
         (set! n (- n 3)))
       (cond
-        (and (= n 0) (and (= before 13b) (= end 10b))) (Maybe.Nothing)
-        (= n 0) (dispatch! s)
-        (do
-          (cond
-            (= n (String.length &text))
-            (field! s &text)
-            ; with a NUL in it, a line counts only as a part of an event
-            (or (byte-starts-with? &text "data:")
-                (byte-starts-with? &text "event:"))
-            (fail! s)
-            ())
-          (Maybe.Nothing)))))
+        (and (= n 0) (and (= before 13b) (= end 10b)))
+        (Maybe.Nothing)
+        (= n 0)
+        (dispatch! s)
+        (= n (String.length &text))
+        (do (field! s &text) (Maybe.Nothing))
+        ; with a NUL in it, a line counts only as a part of an event
+        (or (byte-starts-with? &text "data:") (byte-starts-with? &text "event:"))
+        (do (fail! s) (Maybe.Nothing))
+        (Maybe.Nothing))))
 
   (hidden line-end)
   (private line-end)
@@ -205,9 +207,9 @@ in its name or its data ends the stream with a `ClientError.Parse`, because a
 
   (doc error "returns the error that ended the stream, if there is one to see.
 
-`Nothing` doesn't mean that the server was done. Many servers send events with
-neither a `Content-Length` nor chunks. A connection that breaks and a read
-timeout then look like the end of the response.")
+`Nothing` doesn't mean that the server was done: if it sends neither a
+`Content-Length` nor chunks, as web does, then a connection that breaks and a
+read timeout look like the end of the response.")
   (defn error [events]
     (ResponseStream.error (State.body (Box.peek (state events)))))
 

@@ -171,7 +171,7 @@ wait as long as the server asks for, and make a new request with the last ID.
            id (EventStream.last-id events)
            pause (Maybe.from @(EventStream.retry events) 3000)]
     (unless (String.empty? id) (Map.put! &headers "Last-Event-ID" &[@id]))
-    (System.sleep-seconds (max 1 (/ pause 1000)))
+    (System.sleep-seconds (inc (/ (dec pause) 1000))) ; whole seconds, rounded up
     (Client.request-stream "GET" url headers "")))
 ```
 

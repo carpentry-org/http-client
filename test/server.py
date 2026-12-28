@@ -393,9 +393,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         # /events/<framing>[-<end>]?<stream>: an event stream, percent-encoded, with an
         # `&` between parts that are sent on their own. It ends properly, or is `cut`
-        # off, `reset`, or `held` open for 10 s.
+        # off, `reset`, or `held` open for 10 s. Another framing gets an error page.
         if path.startswith("/events/"):
             framing, _, end = path[len("/events/") :].partition("-")
+            if framing not in ("chunked", "length", "close"):
+                return self._send(404, "<html>\n\nnot found\n\n</html>\n", "text/html")
             parts = [unquote_to_bytes(part) for part in parsed.query.split("&")]
             fields = b""
             if framing == "chunked":

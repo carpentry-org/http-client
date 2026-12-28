@@ -2303,14 +2303,19 @@
     "blank lines and comments alone make no event")
 
   (assert-equal test
+    " clean"
+    &(events-of "nowhere" "")
+    "an error page has no events, and that is no error")
+
+  (assert-equal test
     "[] -1"
     &(resume-from "data:x%0A%0A")
     "a server doesn’t have to send an ID or a retry")
 
   (assert-equal test
     "[7] -1"
-    &(resume-from "id:%207%0A%0Aid:%208%0Adata:%20cut")
-    "last-id is that of the last blank line")
+    &(resume-from "id:%207%0A%0Aid:%208%0Adata:%20cut%0Aretry:5")
+    "an ID counts from its blank line on, and retry from the end of its line")
 
   (assert-equal test
     "[] 1000"
@@ -2341,7 +2346,8 @@
 
   (assert-equal test
     "[message|1|] parse"
-    &(events-of "chunked" "data:1%0A%0Adata:a%00b%0A%0Adata:3%0A%0A")
+    &(events-of "chunked"
+                "data:1%0A%0Adata:a%00b%0A%0Adata:3%0A%0A&data:4%0A%0A")
     "a NUL in the data ends the stream with an error")
 
   (assert-equal test
