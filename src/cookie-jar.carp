@@ -16,11 +16,11 @@ and similar functions:
 ```
 (let-do [jar (CookieJar.create)]
   (match (Client.get-with-jar \"https://example.com/\" &jar)
-    (Result.Success r) (println* (Response.body &r))
+    (Result.Success r) (println* &(Response.body-string &r))
     (Result.Error e) (IO.errorln &e))
   ; jar now has cookies; they are sent on the next request automatically
   (match (Client.get-with-jar \"https://example.com/page\" &jar)
-    (Result.Success r) (println* (Response.body &r))
+    (Result.Success r) (println* &(Response.body-string &r))
     (Result.Error e) (IO.errorln &e)))
 ```")
 (deftype CookieJar [cookies (Array JarCookie)])

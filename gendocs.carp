@@ -19,7 +19,7 @@ transparently over plain TCP or TLS-encrypted streams.
 
 (defn main []
   (match (Client.get \"https://example.com/\")
-    (Result.Success r) (println* (Response.body &r))
+    (Result.Success r) (println* &(Response.body-string &r))
     (Result.Error e) (IO.errorln &e)))
 ```
 
@@ -28,7 +28,7 @@ transparently over plain TCP or TLS-encrypted streams.
 (match (Client.post \"https://httpbin.org/post\"
          {@\"Content-Type\" [@\"application/json\"]}
          \"{\\\"key\\\": \\\"value\\\"}\")
-  (Result.Success r) (println* (Response.body &r))
+  (Result.Success r) (println* &(Response.body-string &r))
   (Result.Error e) (IO.errorln &e))
 ```
 

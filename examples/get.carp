@@ -9,5 +9,5 @@
     (Result.Success r)
       (do
         (IO.println &(Int.str @(Response.code &r)))
-        (println* (Response.body &r)))
+        (println* &(Response.body-string &r)))
     (Result.Error e) (IO.errorln &(ClientError.str &e))))

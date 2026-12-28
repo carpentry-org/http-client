@@ -22,7 +22,7 @@ without OpenSSL.
 
 ```clojure
 (match (Client.get "https://example.com/")
-  (Result.Success r) (println* (Response.body &r))
+  (Result.Success r) (println* &(Response.body-string &r))
   (Result.Error e) (IO.errorln &(ClientError.str &e)))
 ```
 
@@ -32,7 +32,7 @@ without OpenSSL.
 (match (Client.post "https://api.example.com/data"
          {@"Content-Type" [@"application/json"]}
          "{\"key\": 1}")
-  (Result.Success r) (println* (Response.body &r))
+  (Result.Success r) (println* &(Response.body-string &r))
   (Result.Error e) (IO.errorln &(ClientError.str &e)))
 ```
 
@@ -52,7 +52,7 @@ redirect limit:
 ```clojure
 (let [cfg (RequestConfig.init 5 10 10)]  ; 5s connect, 10s read, 10 redirects
   (match (Client.get-with-config "https://example.com/" &cfg)
-    (Result.Success r) (println* (Response.body &r))
+    (Result.Success r) (println* &(Response.body-string &r))
     (Result.Error e) (IO.errorln &(ClientError.str &e))))
 ```
 
@@ -103,10 +103,13 @@ not checked. Any `Transfer-Encoding` overrides `Content-Length`.
 
 #### Binary bodies
 
-A `String` can't hold a NUL byte, so `Client.get` and everything else that
-returns the body as a `String` fails with `ClientError.Parse` on an image or an
-archive. Read those as an `(Array Byte)`, with `Client.drain-bytes` or piece by
-piece with `ResponseStream.poll-bytes`:
+The body of a `Response` is an `(Array Byte)`, so `Client.get` returns an image or
+an archive whole. `Response.body-string` returns the body as text, up to its
+first NUL byte.
+
+`Client.drain-stream` and `ResponseStream.poll` return a `String`, which can't
+hold a NUL byte, so they fail with `ClientError.Parse` on such a body. Read it
+with `Client.drain-bytes` or piece by piece with `ResponseStream.poll-bytes`:
 
 ```clojure
 (match (Client.request-stream "GET" "https://example.com/logo.png" {} "")
@@ -190,11 +193,11 @@ subsequent requests automatically:
 ```clojure
 (let-do [jar (CookieJar.create)]
   (match (Client.get-with-jar "https://example.com/login" &jar)
-    (Result.Success r) (println* (Response.body &r))
+    (Result.Success r) (println* &(Response.body-string &r))
     (Result.Error e) (IO.errorln &(ClientError.str &e)))
   ; jar now has cookies from the login response
   (match (Client.get-with-jar "https://example.com/dashboard" &jar)
-    (Result.Success r) (println* (Response.body &r))
+    (Result.Success r) (println* &(Response.body-string &r))
     (Result.Error e) (IO.errorln &(ClientError.str &e))))
 ```
 
@@ -296,7 +299,7 @@ A `body` is a `String` or an `(Array Byte)`. Its length is sent as `Content-Leng
 
 ```
 (match (Client.post url headers body)
-  (Result.Success r) (println* (Response.body &r))
+  (Result.Success r) (println* &(Response.body-string &r))
   (Result.Error e)
     (if (and (ClientError.retryable? &e) (not (ClientError.delivered? &e)))
       (retry)

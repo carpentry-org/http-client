@@ -28,7 +28,7 @@
                                              false
                                              (SameSite.Lax))]
                                (the (Map String (Array String)) {})
-                               @"")]
+                               [])]
     (CookieJar.store-response! &jar &resp url)
     jar))
 
@@ -73,7 +73,7 @@
                                              false
                                              (SameSite.Lax))]
                                (the (Map String (Array String)) {})
-                               @"")]
+                               [])]
     (CookieJar.store-response! &jar &resp "http://a.example.com/one")
     (CookieJar.store-response! &jar &resp "http://b.example.com/two")
     jar))
@@ -464,7 +464,7 @@
                                                        false
                                                        (SameSite.Lax))]
                                          (the (Map String (Array String)) {})
-                                         @"")]
+                                         [])]
               (CookieJar.store-response! &jar &resp "https://example.com/login")
               (CookieJar.size &jar))
             "store-response! extracts cookies from response"))
@@ -485,7 +485,7 @@
                                                        false
                                                        (SameSite.Lax))]
                                          (the (Map String (Array String)) {})
-                                         @"")]
+                                         [])]
               (CookieJar.store-response! &jar &resp "https://example.com/login")
               (Array.length &(CookieJar.matching &jar "https://example.com/")))
             "store-response! defaults domain from URL so cookies match"))
@@ -573,7 +573,8 @@
                   "http://127.0.0.1:8791/cookies/set/testcookie/testvalue"
                   &jar)
                 (Result.Success r)
-                  (String.contains-string? (Response.body &r) "testcookie")
+                  (String.contains-string? &(Response.body-string &r)
+                                           "testcookie")
                 _ false))
             "cookie jar stores and replays cookies through redirect"))
 

@@ -362,6 +362,24 @@
     (Result.Success body) (hex &body)
     (Result.Error e) (ClientError.message &e)))
 
+; The body of a `Client.get` in hex, or the error text.
+(defn got-hex [url]
+  (match (Client.get url)
+    (Result.Success r) (hex (Response.body &r))
+    (Result.Error e) (ClientError.message &e)))
+
+; `drain-stream` on a GET.
+(defn drain-text [url]
+  (match (Client.request-stream "GET"
+                                url
+                                (the (Map String (Array String)) {})
+                                "")
+    (Result.Error e) (Result.Error e)
+    (Result.Success stream)
+      (let-do [drained (Client.drain-stream &stream)]
+        (ResponseStream.close stream)
+        drained)))
+
 ; `streamed` with `poll-bytes`, in hex; an empty piece shows as a dot.
 (defn streamed-hex [url]
   (match (Client.request-stream "GET"
@@ -409,12 +427,13 @@
 
 ; Returns the empty string on request failure.
 (defn get-body [url]
-  (match (Client.get url) (Result.Success r) @(Response.body &r) _ @""))
+  (match (Client.get url) (Result.Success r) (Response.body-string &r) _ @""))
 
 ; Reports the error text, so a failed request cannot pass for an empty body.
 (defn status-and-body [res]
   (match res
-    (Result.Success r) (fmt "%d [%s]" @(Response.code &r) (Response.body &r))
+    (Result.Success r)
+      (fmt "%d [%s]" @(Response.code &r) &(Response.body-string &r))
     (Result.Error e) (ClientError.message &e)))
 
 (defn head-status-and-body [url] (status-and-body (Client.head url)))
@@ -430,7 +449,7 @@
         res (Client.get-with-config url &cfg)
         shown (match-ref &res
           (Result.Success r)
-            (fmt "%d [%s]" @(Response.code r) (Response.body r))
+            (fmt "%d [%s]" @(Response.code r) &(Response.body-string r))
           (Result.Error e)
             (let [msg (ClientError.message e)]
               (if (String.starts-with? &msg "read error: ") @"read error" msg)))]
@@ -524,7 +543,7 @@
   (match res
     (Result.Error e) (ClientError.message &e)
     (Result.Success r)
-      (let-do [dump (Response.body &r)
+      (let-do [dump &(Response.body-string &r)
                kept []]
         (foreach [n &probe-names]
                  (when (String.contains-string? dump &(fmt "%s: " n))
@@ -550,7 +569,7 @@
     (Result.Success r)
       (let-do [seen []]
         (foreach
-          [line &(String.split-by (Response.body &r) &[\newline])]
+          [line &(String.split-by &(Response.body-string &r) &[\newline])]
           (when (byte-starts-with? line "Host: ")
             (set! seen (Array.push-back seen (drop-bytes line 6)))))
         (String.join "|" &seen))))
@@ -651,7 +670,7 @@
   (assert-true test
     (match (Client.get "http://127.0.0.1:8791/")
       (Result.Success r)
-        (String.contains-string? (Response.body &r) "<!doctype")
+        (String.contains-string? &(Response.body-string &r) "<!doctype")
       _ false)
     "GET returns HTML body")
 
@@ -701,7 +720,7 @@
 
   (assert-true test
     (match (Client.head "http://127.0.0.1:8791/")
-      (Result.Success r) (= (String.length (Response.body &r)) 0)
+      (Result.Success r) (= (Array.length (Response.body &r)) 0)
       _ false)
     "HEAD request returns empty body")
 
@@ -821,7 +840,8 @@
                            {@"Authorization" [@"Bearer test-token-123"]}
                            "")
       (Result.Success r)
-        (String.contains-string? (Response.body &r) "Bearer test-token-123")
+        (String.contains-string? &(Response.body-string &r)
+                                 "Bearer test-token-123")
       _ false)
     "same-origin redirect preserves Authorization header")
 
@@ -831,7 +851,9 @@
                            {@"Authorization" [@"Bearer secret-token"]}
                            "")
       (Result.Success r)
-        (not (String.contains-string? (Response.body &r) "Bearer secret-token"))
+        (not
+          (String.contains-string? &(Response.body-string &r)
+                                   "Bearer secret-token"))
       (Result.Error _) true)
     "cross-origin redirect strips Authorization header")
 
@@ -1099,7 +1121,7 @@
                                   &[(Multipart.text-part "greeting"
                                                          "hello from carp")])
       (Result.Success r)
-        (String.contains-string? (Response.body &r) "hello from carp")
+        (String.contains-string? &(Response.body-string &r) "hello from carp")
       _ false)
     "post-multipart body is echoed back")
 
@@ -1111,7 +1133,7 @@
                                                          "text/plain"
                                                          "file contents")])
       (Result.Success r)
-        (String.contains-string? (Response.body &r) "file contents")
+        (String.contains-string? &(Response.body-string &r) "file contents")
       _ false)
     "post-multipart file part is echoed back")
 
@@ -1129,7 +1151,7 @@
     &@"folded-chunked-body"
     &(let-do [jar (CookieJar.create)]
       (match (Client.get-with-jar "http://127.0.0.1:8791/chunked-folded" &jar)
-        (Result.Success r) @(Response.body &r)
+        (Result.Success r) (Response.body-string &r)
         _ @""))
     "the same holds on the cookie-jar path")
 
@@ -1498,28 +1520,35 @@
     "poll-bytes hands out the part of a chunk that has arrived")
 
   (assert-equal test
-    &(nul-message)
-    &(status-and-body (Client.get "http://127.0.0.1:8791/binary/png/length"))
-    "get on a Content-Length body with a NUL names the byte functions")
+    &(png-hex)
+    &(got-hex "http://127.0.0.1:8791/binary/png/length")
+    "get returns a Content-Length body with a NUL whole")
+
+  (assert-equal test
+    &(png-hex)
+    &(got-hex "http://127.0.0.1:8791/binary/png/chunked")
+    "get returns a chunked body with a NUL whole")
+
+  (assert-equal test
+    "61626300"
+    &(got-hex "http://127.0.0.1:8791/binary/trail/close")
+    "get keeps a NUL at the end of a body")
 
   (assert-equal test
     &(nul-message)
-    &(status-and-body (Client.get "http://127.0.0.1:8791/binary/png/chunked"))
-    "get on a chunked body with a NUL is an error")
-
-  (assert-equal test
-    &(nul-message)
-    &(status-and-body (Client.get "http://127.0.0.1:8791/binary/trail/close"))
-    "get does not cut a body at a NUL and call it whole")
+    &(match (drain-text "http://127.0.0.1:8791/binary/png/length")
+      (Result.Success body) body
+      (Result.Error e) (ClientError.message &e))
+    "drain-stream on a body with a NUL names the byte functions")
 
   (assert-equal test
     "parse"
-    &(error-kind (Client.get "http://127.0.0.1:8791/binary/png/length"))
+    &(error-kind (drain-text "http://127.0.0.1:8791/binary/png/length"))
     "a NUL in a String body is a Parse error")
 
   (assert-equal test
     "retryable=false delivered=true"
-    &(retry-shape (Client.get "http://127.0.0.1:8791/binary/png/length"))
+    &(retry-shape (drain-text "http://127.0.0.1:8791/binary/png/length"))
     "a NUL in a String body is not worth retrying")
 
   (assert-equal test

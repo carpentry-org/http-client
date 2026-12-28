@@ -1,5 +1,5 @@
 (load "git@github.com:carpentry-org/socket@0.2.8")
-(load "git@github.com:carpentry-org/http@0.7.4")
+(load "git@github.com:carpentry-org/http@0.8.0")
 (load "git@github.com:carpentry-org/tls@0.3.1")
 (load "git@github.com:carpentry-org/strbuf@0.3.0")
 
@@ -50,15 +50,6 @@
 (hidden uri-scheme)
 (defn uri-scheme [uri]
   (String.ascii-to-lower &(Maybe.from @(URI.scheme uri) @"http")))
-
-(doc body-bytes "returns the bytes of a request body, which is a `String` or an
-`(Array Byte)`.")
-(definterface body-bytes (λ [&a] (Array Byte)))
-(implements body-bytes String.to-bytes)
-
-(hidden copy-bytes)
-(defn copy-bytes [b] (the (Array Byte) @b))
-(implements body-bytes copy-bytes)
 
 ; core's `Array.concat` goes byte by byte, so text is joined in a StringBuf
 (hidden join-bytes)
@@ -532,7 +523,7 @@ is sent as it is, and has to be in that coding.
 ## Basic GET
 ```
 (match (Client.get \"https://example.com/\")
-  (Result.Success r) (println* (Response.body &r))
+  (Result.Success r) (println* &(Response.body-string &r))
   (Result.Error e) (IO.errorln &(ClientError.str &e)))
 ```
 
@@ -541,7 +532,7 @@ is sent as it is, and has to be in that coding.
 (match (Client.post \"https://api.example.com/data\"
          {@\"Content-Type\" [@\"application/json\"]}
          \"{\\\"key\\\": 1}\")
-  (Result.Success r) (println* (Response.body &r))
+  (Result.Success r) (println* &(Response.body-string &r))
   (Result.Error e) (IO.errorln &(ClientError.str &e)))
 ```
 
@@ -1135,7 +1126,7 @@ as `(Result (Array Byte) ClientError)`, so the body need not be text.")
           (Maybe.Just piece) (Array.push-back! &pieces piece)))
       (match @(ResponseStream.error s)
         (Maybe.Just e) (Result.Error e)
-        (Maybe.Nothing) (Result.Success (Array.concat &pieces)))))
+        (Maybe.Nothing) (Result.Success (join-bytes &pieces)))))
 
   (hidden collect-response)
   (private collect-response)
@@ -1143,7 +1134,7 @@ as `(Result (Array Byte) ClientError)`, so the body need not be text.")
     (match streamed
       (Result.Error e) (Result.Error e)
       (Result.Success stream)
-        (let-do [drained (drain-stream &stream)
+        (let-do [drained (drain-bytes &stream)
                  base-resp @(ResponseStream.parsed-response &stream)]
           (ResponseStream.close stream)
           (match drained
