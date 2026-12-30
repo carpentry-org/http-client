@@ -380,7 +380,7 @@ not text.
 
   (hidden truncated?)
   (private truncated?)
-  ; a body with no declared length ends at EOF, so it can never be short
+  ; a body with no declared length ends with the connection, so it is never short
   (defn truncated? [s]
     (match-ref (remaining s)
       (Maybe.Nothing) false
@@ -390,6 +390,10 @@ not text.
   (private end-raw!)
   (defn end-raw! [s why]
     (do (if (truncated? s) (fail-receive! s why) (set-done! s true)) 0))
+
+  (hidden eagain)
+  (private eagain)
+  (register eagain Int "EAGAIN")
 
   (hidden next-raw!)
   (private next-raw!)
@@ -403,7 +407,10 @@ not text.
             (take! s)
             (end-raw! s
                       @"truncated body: the connection closed before Content-Length bytes arrived"))
-        (Result.Error e) (end-raw! s (fmt "read error: %s" &e)))))
+        (Result.Error e)
+          (let [silent (= System.errno eagain)
+                why (fmt "read error: %s" &e)]
+            (if silent (do (fail-receive! s why) 0) (end-raw! s why))))))
 
   (hidden next-chunked!)
   (private next-chunked!)

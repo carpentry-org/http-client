@@ -208,8 +208,8 @@ in its name or its data ends the stream with a `ClientError.Parse`, because a
   (doc error "returns the error that ended the stream, if there is one to see.
 
 `Nothing` doesn't mean that the server was done: if it sends neither a
-`Content-Length` nor chunks, as web does, then a connection that breaks and a
-read timeout look like the end of the response.")
+`Content-Length` nor chunks, as web does, then a connection that breaks looks
+like the end of the response.")
   (defn error [events]
     (ResponseStream.error (State.body (Box.peek (state events)))))
 

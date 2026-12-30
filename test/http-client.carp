@@ -468,6 +468,27 @@
         (TcpListener.close l)
         outcome)))
 
+; What two polls hand out under a 1 s read timeout, each with the error so far.
+(defn polled-twice [url]
+  (let [cfg (RequestConfig.init 0 1 10)]
+    (match (Client.request-stream-with-config "GET" url {} "" &cfg)
+      (Result.Error e) (ClientError.message &e)
+      (Result.Success stream)
+        (let-do [seen @""]
+          (for [_ 0 2]
+            (let [piece (Maybe.from (ResponseStream.poll &stream) @"nothing")]
+              (set! seen
+                    (fmt "%s[%s] %s"
+                         &seen
+                         &piece
+                         &(match @(ResponseStream.error &stream)
+                           (Maybe.Nothing) @"clean"
+                           (Maybe.Just e)
+                             (error-kind
+                               (the (Result Int ClientError) (Result.Error e))))))))
+          (ResponseStream.close stream)
+          seen))))
+
 ; Runs `f` on the events of `/events/<framing>?<stream>`, see server.py, under a
 ; 1 s read timeout.
 (defn with-events [framing stream f]
@@ -1983,6 +2004,16 @@
     "a body with no declared length ends at the reset, not in an error")
 
   (assert-equal test
+    "receive: read error"
+    &(timed-outcome "http://127.0.0.1:8791/no-length-held")
+    "a body with no declared length that falls silent is a Receive error")
+
+  (assert-equal test
+    "[hello] clean[nothing] receive"
+    &(polled-twice "http://127.0.0.1:8791/no-length-held")
+    "what came before the silence is handed out, and then comes the error")
+
+  (assert-equal test
     "413 [payload too large]"
     &(let-do [jar (CookieJar.create)]
       (status-and-body
@@ -2393,12 +2424,16 @@
     "a chunked stream that breaks or falls silent ends in an error")
 
   (assert-equal test
-    "[message|1|] clean, [message|1|] clean, [message|1|] clean"
+    "[message|1|] clean, [message|1|] clean"
     &(String.join ", "
                   &[(events-of "close-cut" "data:1%0A%0Adata:2%0A")
-                    (events-of "close-reset" "data:1%0A%0Adata:2%0A")
-                    (events-of "close-held" "data:1%0A%0Adata:2%0A")])
-    "a stream without a length or chunks ends cleanly in any case")
+                    (events-of "close-reset" "data:1%0A%0Adata:2%0A")])
+    "a stream without a length or chunks ends cleanly when the connection breaks")
+
+  (assert-equal test
+    "[message|1|] receive"
+    &(events-of "close-held" "data:1%0A%0Adata:2%0A")
+    "a stream without a length or chunks that falls silent ends in an error")
 
   (assert-equal test
     "1 1"

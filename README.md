@@ -92,7 +92,8 @@ tells the two apart. The buffered request functions (`Client.get`,
 chunked body, or a `Content-Length` body that ends short, comes back as
 `(Result.Error …)` rather than a short body with a 200 on it. A body delimited
 only by the connection closing declares no length to check against, so it is
-taken as complete however the connection ends.
+taken as complete however the connection ends. A read timeout is an error there,
+too.
 
 A `Content-Length` body ends at its last byte: the stream does not wait for the
 connection to close, and drops anything the server sends after it. A
@@ -182,8 +183,9 @@ If the new stream ends before it has sent an ID, its `last-id` is empty: go on
 from the old one then.
 
 A read timeout has to be longer than the server's pause between two events or
-comments, because it ends the stream. web sends something every 15 seconds.
-Without a read timeout, `poll` waits forever on a connection that died silently.
+comments, because it ends the stream with an error. web sends something every 15
+seconds. Without a read timeout, `poll` waits forever on a connection that died
+silently.
 
 ### Cookie jar
 
