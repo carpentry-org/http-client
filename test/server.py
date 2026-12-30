@@ -340,6 +340,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._framed(b"Content-Length: 5\r\n", b"hello", hold=10)
         if path == "/length-zero-held":
             return self._framed(b"Content-Length: 0\r\n", b"", hold=10)
+        if path == "/no-length-held":
+            return self._framed(b"", b"hello", hold=10)
         if path == "/length-negative":
             return self._framed(b"Content-Length: -5\r\n", b"hello")
         if path == "/length-empty":
